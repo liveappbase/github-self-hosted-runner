@@ -3,7 +3,7 @@ STALE (a label's newest job on main runs a version older than a release out for 
 newest version differs from 8 days ago, and the last 7 days' failure share is at least twice the 7 days before, with at
 least 3 failures) and COULD-NOT-RUN (an untested jq, a gh call that failed twice, a program error: ONE line); one
 topic per (rule, newest release), `clear` for the topics of the releases before it; NOT MEASURED only inside another
-ask's text; the output is only `open TOPIC TEXT` and `clear TOPIC` lines; gh is only read, every call with
+ask's text (a log GitHub lost, HTTP 404 BlobNotFound, is NOT MEASURED and withdraws no rule's ask: #1894); the output is only `open TOPIC TEXT` and `clear TOPIC` lines; gh is only read, every call with
 --allow-escape-sequences when `gh api --help` lists it (read once a run: a new gh refuses a log with escape sequences
 without it, an old one rejects the flag) and never otherwise, and a failed call is tried once more after `sleep 3`
 (issue #3). fixtures/releases.json is the real actions/runner release list (2026-11-01, a prerelease among them);
@@ -80,7 +80,11 @@ class World:
                 log = head.replace("Current runner version: '2.338.2'", "Download action repository 'actions/checkout@v4.2.2'")
             else:
                 log = head.replace("'2.338.2'", "'%s'" % j['_version'])
-            sb.answer('repos/%s/actions/jobs/%d/logs' % (REPO_ARG, j['id']), log)
+            if j.get('_lost'):             # GitHub lost the log: HTTP 404 with the storage body (measured, #1894)
+                sb.answer('repos/%s/actions/jobs/%d/logs' % (REPO_ARG, j['id']), j['_lost'], rc=1,
+                          err='gh: HTTP 404\n')
+            else:
+                sb.answer('repos/%s/actions/jobs/%d/logs' % (REPO_ARG, j['id']), log)
         return sb
 
 
@@ -497,6 +501,171 @@ class Retry(unittest.TestCase):
                                  'gh api %s failed. Fix it, then run the duty again.' % path])
         self.assertEqual(sum(1 for c in sb.gh_calls() if path in c), 2, sb.timeline())
 
+
+BLOB_NOT_FOUND = fixture('blob-not-found.xml')       # gh 2.103.3's stdout for a lost log, 2026-12-01 (BOM included)
+
+
+def lose(w, label, older_than_days=None):
+    """GitHub lost the log of LABEL's newest job (or its newest job older than OLDER_THAN_DAYS): its log call answers
+    HTTP 404 with the storage body BlobNotFound. Returns that job's id."""
+    js = [j for j in w.jobs if label in j['labels']
+          and (older_than_days is None
+               or calendar.timegm(time.strptime(j['started_at'], '%Y-%m-%dT%H:%M:%SZ')) < w.now - older_than_days * DAY)]
+    j = max(js, key=lambda j: j['started_at'])
+    j['_lost'] = BLOB_NOT_FOUND
+    return j['id']
+
+
+def logs_path(job_id):
+    return 'repos/%s/actions/jobs/%d/logs' % (REPO_ARG, job_id)
+
+
+class LostLog(unittest.TestCase):
+    """#1894: GitHub lost a job's log (HTTP 404, its storage body BlobNotFound). That job is NOT MEASURED and the week
+    runs on. A rule that opens nothing in a run with a lost log prints none of its clears (an open ask stays open, as
+    with today's COULD-NOT-RUN); the could-not-run clears always print. Any other failed call is still COULD-NOT-RUN."""
+
+    def cnr_line(self, path):
+        return ('open runner-watchdog-could-not-run-2-338-2 The weekly runner watchdog could not run: gh api %s failed. '
+                'Fix it, then run the duty again.' % path)
+
+    def no_rule_clears(self, lines, rules=('runner-stale-', 'runner-failing-')):
+        for l in lines:
+            for r in rules:
+                self.assertFalse(l.startswith('clear ' + r), (l, lines))
+
+    def test_t1_a_lost_newest_log_is_not_measured_and_the_week_runs(self):
+        w = healthy()
+        jid = lose(w, 'mac-a')
+        sb = Sandbox(self)
+        lines = watch(self, w, sb=sb)
+        self.assertEqual(opened(lines), {})
+        self.assertIn('clear runner-watchdog-could-not-run-2-338-2', lines)    # withdraws the ask a lost log opened
+        self.assertIn('clear runner-watchdog-could-not-run', lines)
+        self.no_rule_clears(lines)                                           # and keeps every rule's ask as it is
+        self.assertEqual(sum(1 for c in sb.gh_calls() if logs_path(jid) in c), 2, sb.timeline())   # still tried twice
+
+    def test_t2_a_lost_newest_log_rides_in_another_asks_text(self):
+        w = stale_world()
+        jid = lose(w, 'mac-a')
+        o = opened(watch(self, w))
+        self.assertEqual(list(o), ['runner-stale-2-338-2'])
+        self.assertIn('Not measured: mac-a (mac-golden): GitHub has no stored log of its newest job (job %d)' % jid,
+                      o['runner-stale-2-338-2'])
+
+    def test_t3_a_lost_log_of_8_days_ago_cannot_trip_failing(self):
+        w = failing_world()
+        self.assertIn('runner-failing-2-338-2', opened(watch(self, w)))      # control: this world trips FAILING
+        jid = lose(w, 'linux-b', older_than_days=8)
+        lines = watch(self, w)
+        self.assertEqual(opened(lines), {})
+        self.no_rule_clears(lines)
+        w.job('linux-a', 0.05, version='2.338.0')                           # a STALE ask to ride in
+        lines = watch(self, w)
+        o = opened(lines)
+        self.assertEqual(list(o), ['runner-stale-2-338-2'])
+        self.assertIn('linux-b (hz-docker): GitHub has no stored log of its job of 8 days ago (job %d)' % jid,
+                      o['runner-stale-2-338-2'])
+        self.no_rule_clears(lines, ('runner-failing-',))
+        self.assertIn('clear runner-stale-2-338-0', lines)                  # STALE opens, so it clears older topics
+
+    def bump_world(self):
+        w = World(releases=[('2.339.0', 10), ('2.338.2', 13)])
+        return w.daily('linux-a', '2.339.0').daily('linux-b', '2.339.0').daily('mac-a', '2.339.0')
+
+    def test_t3b_a_release_bump_withdraws_no_rule_ask(self):
+        lines = watch(self, self.bump_world())                             # control: every log stored
+        for r in ('runner-stale-', 'runner-failing-'):
+            for v in ('2-338-2', '2-339-0'):
+                self.assertIn('clear ' + r + v, lines)
+        w = self.bump_world()
+        lose(w, 'linux-b', older_than_days=8)
+        lines = watch(self, w)
+        self.assertEqual(opened(lines), {})
+        self.no_rule_clears(lines)
+        for t in ('runner-watchdog-could-not-run-2-338-2', 'runner-watchdog-could-not-run-2-339-0',
+                  'runner-watchdog-could-not-run'):
+            self.assertIn('clear ' + t, lines)                               # never held, any release
+
+    def test_t3c_a_rule_that_opens_still_clears_its_older_topics(self):
+        lines = watch(self, stale_world())                                  # control: every log stored
+        self.assertIn('clear runner-stale-2-338-0', lines)
+        self.assertIn('clear runner-failing-2-338-0', lines)
+        w = stale_world()
+        lose(w, 'mac-a')
+        lines = watch(self, w)
+        self.assertEqual(list(opened(lines)), ['runner-stale-2-338-2'])
+        self.assertIn('clear runner-stale-2-338-0', lines)
+        self.no_rule_clears(lines, ('runner-failing-',))
+
+    def test_t4_control_another_404_body_is_still_could_not_run(self):
+        w = healthy()
+        jid = lose(w, 'mac-a')
+        w.jobs[[j['id'] for j in w.jobs].index(jid)]['_lost'] = '{"message":"Not Found","status":"404"}'
+        sb = Sandbox(self)
+        self.assertEqual(watch(self, w, sb=sb), [self.cnr_line(logs_path(jid))])
+        self.assertEqual(sum(1 for c in sb.gh_calls() if logs_path(jid) in c), 2, sb.timeline())
+
+    def test_t5_control_a_lost_body_on_another_call_is_still_could_not_run(self):
+        w = healthy()
+        sb = Sandbox(self)
+        w.install(sb)
+        since = time.strftime('%Y-%m-%d', time.gmtime(NOW - 14 * DAY))
+        runs = 'repos/%s/actions/runs?branch=main&created=>=%s&per_page=100' % (REPO_ARG, since)
+        sb.answer(runs, BLOB_NOT_FOUND, rc=1, err='gh: HTTP 404\n')
+        rc, out, err = sb.run(['--repo', REPO_ARG] + HOSTS + FAMS + ['--now', str(NOW)])
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(out.splitlines(), [self.cnr_line(runs)])
+
+    def run_with_log(self, out=None, rc=0, fails=0):
+        """healthy(), mac-a's newest log answered by OUT (an error with rc, or failing part way FAILS times)."""
+        w = healthy()
+        jid = max((j for j in w.jobs if 'mac-a' in j['labels']), key=lambda j: j['started_at'])['id']
+        sb = Sandbox(self)
+        w.install(sb)
+        if rc:
+            sb.answer(logs_path(jid), out, rc=rc, err='gh: HTTP 404\n')
+        else:
+            sb.answer(logs_path(jid), out)
+            sb.fail(logs_path(jid), fails)
+        rc_, stdout, err = sb.run(['--repo', REPO_ARG] + HOSTS + FAMS + ['--now', str(NOW)])
+        self.assertEqual(rc_, 0, err)
+        return jid, stdout.splitlines()
+
+    def test_t6a_control_a_log_cut_part_way_that_holds_the_code_is_still_could_not_run(self):
+        out = 'Requested labels: self-hosted, mac-a\n' + BLOB_NOT_FOUND + BLOB_NOT_FOUND
+        half = out[:len(out) // 2]                                          # what the stub prints before failing
+        self.assertIn('<Code>BlobNotFound</Code>', half)
+        self.assertLess(len(half.encode()), 1024)
+        jid, lines = self.run_with_log(out, fails=99)
+        self.assertEqual(lines, [self.cnr_line(logs_path(jid))])
+
+    def test_t6b_control_a_blob_not_found_body_over_1024_bytes_is_still_could_not_run(self):
+        big = BLOB_NOT_FOUND.replace('</Message>', 'x' * 1100 + '</Message>')
+        self.assertGreater(len(big.encode()), 1024)
+        jid, lines = self.run_with_log(big, rc=1)
+        self.assertEqual(lines, [self.cnr_line(logs_path(jid))])
+        jid, lines = self.run_with_log(BLOB_NOT_FOUND, rc=1)               # control: the measured body is lost
+        self.assertNotIn(self.cnr_line(logs_path(jid)), lines)
+        self.assertIn('clear runner-watchdog-could-not-run-2-338-2', lines)
+
+    def test_t6c_the_body_without_its_bom_is_also_lost(self):
+        # a mutant guard (green by design): the BOM is optional, so a gh that drops it still reads the log as lost
+        body = BLOB_NOT_FOUND.lstrip('\ufeff')
+        self.assertTrue(body.startswith('<?xml'))
+        jid, lines = self.run_with_log(body, rc=1)
+        self.assertNotIn(self.cnr_line(logs_path(jid)), lines)
+        self.assertIn('clear runner-watchdog-could-not-run-2-338-2', lines)
+
+    def test_t7_a_version_less_log_is_not_lost_and_withdraws_as_today(self):
+        # a mutant guard (green today by design): no-withdrawal must not fire on "names no runner version"
+        w = healthy()
+        newest = max((j for j in w.jobs if 'mac-a' in j['labels']), key=lambda j: j['started_at'])
+        newest['_version'] = None
+        lines = watch(self, w)
+        self.assertEqual(opened(lines), {})
+        self.assertIn('clear runner-stale-2-338-2', lines)
+        self.assertIn('clear runner-failing-2-338-2', lines)
 
 if __name__ == '__main__':
     unittest.main()

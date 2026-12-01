@@ -81,6 +81,8 @@ if ans is None:
 if ans.get('rc') or before < ans.get('fails', 0):
     if not ans.get('rc'):
         sys.stdout.write(ans['out'][:len(ans['out']) // 2])         # part way, as a --paginate that fails at a page
+    elif ans.get('body'):
+        sys.stdout.write(ans['out'])                                # an HTTP error: gh prints the error body
     sys.stderr.write(ans.get('err', 'gh: HTTP 502\n'))
     sys.exit(ans.get('rc') or 1)
 if mode['refuses'] and '\x1b' in ans['out'] and FLAG not in args:
@@ -154,9 +156,15 @@ class Sandbox:
                 f.write(JQ_STUB % {'py': sys.executable, 'version': version, 'real': jq()})
             os.chmod(p, 0o755)
 
-    def answer(self, path, out=None, rc=0, jq_expr=None):
+    def answer(self, path, out=None, rc=0, jq_expr=None, err=None):
+        """PATH's answer: OUT (a str, or JSON of it) with rc 0; with rc, an error: stderr ERR (default an HTTP 502)
+        and, when OUT is given, OUT on stdout first (a real gh prints an HTTP error's body)."""
         key = path + (' --jq ' + jq_expr if jq_expr else '')
         self.ghmap[key] = {'out': out if isinstance(out, str) else json.dumps(out), 'rc': rc}
+        if rc and out is not None:
+            self.ghmap[key]['body'] = True
+        if err is not None:
+            self.ghmap[key]['err'] = err
 
     def fail(self, path, times, jq_expr=None):
         """The first TIMES calls of PATH fail part way (half its answer on stdout, then rc 1 and an HTTP 502 on stderr,
