@@ -649,6 +649,14 @@ class LostLog(unittest.TestCase):
         self.assertNotIn(self.cnr_line(logs_path(jid)), lines)
         self.assertIn('clear runner-watchdog-could-not-run-2-338-2', lines)
 
+    def test_t6c_the_body_without_its_bom_is_also_lost(self):
+        # a mutant guard (green by design): the BOM is optional, so a gh that drops it still reads the log as lost
+        body = BLOB_NOT_FOUND.lstrip('\ufeff')
+        self.assertTrue(body.startswith('<?xml'))
+        jid, lines = self.run_with_log(body, rc=1)
+        self.assertNotIn(self.cnr_line(logs_path(jid)), lines)
+        self.assertIn('clear runner-watchdog-could-not-run-2-338-2', lines)
+
     def test_t7_a_version_less_log_is_not_lost_and_withdraws_as_today(self):
         # a mutant guard (green today by design): no-withdrawal must not fire on "names no runner version"
         w = healthy()
