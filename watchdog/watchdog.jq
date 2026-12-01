@@ -8,6 +8,9 @@
 # ID": the head of its log}; release: the newest release (releases/latest), whose version names the topics.
 #   step pick:  the job ids whose logs the rules read (per label: its newest job, and its newest job older than 8 days)
 #   step rules: the output lines, every `clear` before every `open`
+# A lost log (logs: the value null, #1894) is NOT MEASURED. NAMED GAP: a label whose newest log is lost cannot open
+# STALE or FAILING, and a lost log of 8 days ago cannot open FAILING (the version cannot be read); NO WITHDRAWAL keeps
+# an open ask open. Today's COULD-NOT-RUN read the same week as nothing more.
 
 def DAY: 86400;
 def vnum: split(".") | map(tonumber);
@@ -31,6 +34,12 @@ def version_of($job):
        | (($t | capture("Current runner version: '(?<v>[0-9]+\\.[0-9]+\\.[0-9]+)'") | .v) // null)
   end;
 
+# a job whose log GitHub no longer stores: watchdog/run puts null under its id (#1894). A missing key is not lost.
+def lost($job):
+  $job != null
+  and (($ARGS.named.logs[0] // {}) | has($job.id | tostring))
+  and (($ARGS.named.logs[0] // {})[$job.id | tostring] == null);
+
 def counted: .conclusion == "success" or .conclusion == "failure" or .conclusion == "timed_out";
 def failure: .conclusion == "failure" or .conclusion == "timed_out";
 
@@ -51,10 +60,15 @@ def rules($now; $release):
      | ([$prev[] | select(failure)] | length) as $f0 | ($prev | length) as $n0
      | $m + {vnew: $vnew, vold: $vold, f1: $f1, n1: $n1, f0: $f0, n0: $n0,
              nm: (if $m.newest == null then "no job on main in 14 days"
-                  elif $vnew == null then "its newest job log names no runner version"
+                  elif $vnew == null then
+                    (if lost($m.newest) then "GitHub has no stored log of its newest job (job \($m.newest.id))"
+                     else "its newest job log names no runner version" end)
                   elif $m.old == null then "no job older than 8 days, so no FAILING reading"
-                  elif $vold == null then "its job of 8 days ago names no runner version"
+                  elif $vold == null then
+                    (if lost($m.old) then "GitHub has no stored log of its job of 8 days ago (job \($m.old.id))"
+                     else "its job of 8 days ago names no runner version" end)
                   else null end),
+             lost: (lost($m.newest) or lost($m.old)),
              stale: ($vnew != null and $r7 != null and (($vnew | vnum) < ($r7.v | vnum))),
              failing: ($vnew != null and $vold != null and $vnew != $vold and $f1 >= 3 and $n1 > 0
                        and ($f1 / $n1) >= 2 * (if $n0 > 0 then $f0 / $n0 else 0 end))}] as $ls
@@ -64,10 +78,18 @@ def rules($now; $release):
   | ([$ls[] | select(.stale)]) as $stale
   | ([$ls[] | select(.failing)]) as $failing
   | ($release | dashed) as $R
-  | ([$before[] | dashed | "clear runner-stale-\(.)", "clear runner-failing-\(.)", "clear runner-watchdog-could-not-run-\(.)"]
+  # NO WITHDRAWAL (#1894): with a lost log picked, a rule that opens nothing prints none of its clears (any release), so
+  # its open ask stays open, as when the run could not run; the could-not-run clears always print
+  | ([$ls[] | select(.lost)] | length > 0) as $anylost
+  | ($anylost and ($stale | length) == 0) as $holdstale
+  | ($anylost and ($failing | length) == 0) as $holdfailing
+  | ([$before[] | dashed
+      | (if $holdstale then empty else "clear runner-stale-\(.)" end),
+        (if $holdfailing then empty else "clear runner-failing-\(.)" end),
+        "clear runner-watchdog-could-not-run-\(.)"]
      + ["clear runner-watchdog-could-not-run", "clear runner-watchdog-could-not-run-\($R)"]
-     + (if ($stale | length) == 0 then ["clear runner-stale-\($R)"] else [] end)
-     + (if ($failing | length) == 0 then ["clear runner-failing-\($R)"] else [] end)) as $clears
+     + (if ($stale | length) == 0 and ($holdstale | not) then ["clear runner-stale-\($R)"] else [] end)
+     + (if ($failing | length) == 0 and ($holdfailing | not) then ["clear runner-failing-\($R)"] else [] end)) as $clears
   | ([if ($stale | length) > 0 then
         "open runner-stale-\($R) Update the runner images: "
         + ([$stale[] | "\(.label) (\(.family)) runs runner \(.vnew) on its newest job on main, older than runner \($r7.v) (out since \($r7.at | day))"] | join("; "))

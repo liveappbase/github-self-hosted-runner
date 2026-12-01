@@ -23,7 +23,9 @@
 #
 # The rules (watchdog.jq): STALE, FAILING; one topic per (rule, newest release), e.g. runner-stale-2-339-0, and
 # `clear` for the topics of every release before it in the list read and for a rule that finds nothing. NOT MEASURED
-# (a label with no job, a log with no version) never opens an ask alone: it rides in another ask's text.
+# (a label with no job, a log with no version, a log GitHub lost) never opens an ask alone: it rides in another ask's text.
+# A job log GitHub no longer stores (HTTP 404 BlobNotFound, #1894; lost_log below) is NOT MEASURED, not COULD-NOT-RUN.
+# In a run with such a log, a rule that opens nothing prints none of its clears: its open ask stays open.
 # COULD-NOT-RUN (a jq that core/TESTED_JQ does not list for the watchdog, a gh call that failed twice or a failed
 # `gh api --help`, a program error, a bad argument): that ONE line only, `open runner-watchdog-could-not-run-<release> …` (no release suffix when the newest
 # release cannot be read).
@@ -59,6 +61,21 @@ ghapi() { # FILE ARG... — `gh api ARG...` into FILE; the rc of its last try
   gh api ${esc:+"$esc"} "$@" > "$f" 2>/dev/null && return 0
   sleep 3
   gh api ${esc:+"$esc"} "$@" > "$f" 2>/dev/null
+}
+
+# lost_log FILE — is FILE GitHub's answer for a job log it no longer stores (#1894)? Measured (gh 2.103.3): HTTP 404,
+# and gh prints the storage body on stdout: a UTF-8 BOM, then `<?xml ...?><Error><Code>BlobNotFound</Code>...`, 215
+# bytes. Only that answer counts: at most 1024 bytes, an optional BOM, starting with `<?xml`, holding the code. Any other
+# failed log read (another body, a log cut part way, a 410) stays COULD-NOT-RUN: an answer never measured stays loud.
+lost_log() {
+  local n b
+  n=$(wc -c < "$1") || return 1
+  n=$((n + 0))
+  [ "$n" -le 1024 ] || return 1
+  b=$(cat "$1") || return 1
+  b=${b#$'\xef\xbb\xbf'}
+  case $b in '<?xml'*'<Code>BlobNotFound</Code>'*) return 0 ;; esac
+  return 1
 }
 
 # the newest release first: every topic is per release
@@ -155,10 +172,17 @@ picks=$(run_rules pick) || cnr "watchdog/watchdog.jq failed at its step pick (rc
 printf '{}\n' > "$tmp/logs.json"
 for id in $picks; do
   [[ $id =~ ^[0-9]+$ ]] || cnr "a job id is not a number"
-  api "$tmp/log-$id.txt" "repos/$repo/actions/jobs/$id/logs"
-  head -n 40 "$tmp/log-$id.txt" > "$tmp/head-$id.txt"
-  jq --arg id "$id" --rawfile t "$tmp/head-$id.txt" '. + {($id): $t}' "$tmp/logs.json" > "$tmp/logs.new" \
-    && mv "$tmp/logs.new" "$tmp/logs.json" || cnr "jq failed on a job log"
+  p="repos/$repo/actions/jobs/$id/logs"
+  if ghapi "$tmp/log-$id.txt" "$p"; then        # two tries, as every read
+    head -n 40 "$tmp/log-$id.txt" > "$tmp/head-$id.txt"
+    jq --arg id "$id" --rawfile t "$tmp/head-$id.txt" '. + {($id): $t}' "$tmp/logs.json" > "$tmp/logs.new" \
+      && mv "$tmp/logs.new" "$tmp/logs.json" || cnr "jq failed on a job log"
+  elif lost_log "$tmp/log-$id.txt"; then        # GitHub lost this log: the value null, read by watchdog.jq's lost()
+    jq --arg id "$id" '. + {($id): null}' "$tmp/logs.json" > "$tmp/logs.new" \
+      && mv "$tmp/logs.new" "$tmp/logs.json" || cnr "jq failed on a job log"
+  else
+    cnr "gh api $p failed"
+  fi
 done
 
 lines=$(run_rules rules --slurpfile logs "$tmp/logs.json") || cnr "watchdog/watchdog.jq failed at its step rules (rc $?)"
