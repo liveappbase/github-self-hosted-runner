@@ -1,8 +1,8 @@
 #!/bin/zsh -f
 # release-check — the release gate of github-self-hosted-runner. ONE script, not a test framework.
 #
-#   tools/release-check [--rev REV] [--private-list FILE] [--softnet-tarball FILE]
-#   tools/release-check --build TAG --private-list FILE [--out DIR] [--softnet-tarball FILE]
+#   tools/release-check [--rev REV] [--private-list FILE [--private-exempt FILE]] [--softnet-tarball FILE]
+#   tools/release-check --build TAG --private-list FILE [--private-exempt FILE] [--out DIR] [--softnet-tarball FILE]
 #
 # Run it inside the repository. It checks REV (default HEAD; with --build, TAG): the files of that commit, and every
 # commit reachable from it (each version of each file, and each commit message with its author and committer). With
@@ -74,8 +74,15 @@
 #                  commit message reachable from REV, and (--build) in the tag object: its tagger line and message.
 #                  Exempt from THESE rules only: /Users/ci and /Users/admin (the guest's user), a line that holds the
 #                  marker "# release-check: allow", and the frozen shim (by hash).
-#   home-private   a value of the --private-list file, anywhere (the tag object too), with NO exemption (not the
-#                  marker, not the shim).
+#   home-private   a value of the --private-list file, anywhere (the tag object too). Not the marker, not the shim
+#                  exempts it. The ONE exemption is --private-exempt FILE: for each commit FILE names, a hit on the
+#                  commit's AUTHOR line is not RED (a merge made on GitHub writes the merging account's email there,
+#                  and published history is never rewritten). Its committer line, its message, every file version,
+#                  the tag and every other commit are checked as before. FILE: one full 40-hex lower-case sha per
+#                  line; `#` lines and blank lines are skipped; any other line is a usage error that names its number,
+#                  never its text. A sha that is not a commit here, or not an ancestor of any remote-tracking ref
+#                  (refs/remotes/*: "published"), is not exempt. Relative paths of both files are read from the
+#                  repository top. Keep FILE outside the repository.
 #                  --build requires the list; there is no default path. Without it: "private list absent — generic
 #                  rules only".
 set -u
@@ -109,12 +116,13 @@ sha() { # FILE -> REPLY = its sha256; return 1 when it cannot be computed
 }
 
 # ---- arguments
-rev=HEAD rev_set=0 tag= plist= out= tarball=
+rev=HEAD rev_set=0 tag= plist= pexfile= out= tarball=
 while (( $# )); do
   case $1 in
     (--rev)             (( $# >= 2 )) || usage "--rev needs a value"; rev=$2; rev_set=1; shift 2 ;;
     (--build)           (( $# >= 2 )) || usage "--build needs a TAG"; tag=$2; shift 2 ;;
     (--private-list)    (( $# >= 2 )) || usage "--private-list needs a FILE"; plist=$2; shift 2 ;;
+    (--private-exempt)  (( $# >= 2 )) || usage "--private-exempt needs a FILE"; pexfile=$2; shift 2 ;;
     (--out)             (( $# >= 2 )) || usage "--out needs a DIR"; out=$2; shift 2 ;;
     (--softnet-tarball) (( $# >= 2 )) || usage "--softnet-tarball needs a FILE"; tarball=$2; shift 2 ;;
     (*)                 usage "unknown argument '$1' (see the header of tools/release-check)" ;;
@@ -127,6 +135,7 @@ if [[ -n $tag ]]; then
 else
   [[ -z $out ]] || usage "--out is only for --build"
 fi
+[[ -z $pexfile || -n $plist ]] || usage "--private-exempt needs --private-list FILE"
 top=$(git rev-parse --show-toplevel 2>/dev/null) || usage "run it inside the repository"
 cd $top || usage "cannot enter $top"
 commit=$(git rev-parse --verify --quiet "$rev^{commit}") || usage "'$rev' is not a commit of this repository"
@@ -153,6 +162,43 @@ if [[ -n $plist ]]; then
   print -r -- "release-check: private list: ${#pvals} values"
 else
   print -r -- "release-check: private list absent — generic rules only"
+fi
+
+# ---- the private-list exemption: the author line of published commits named by full sha (see the header)
+typeset -A pexempt
+if [[ -n $pexfile ]]; then
+  [[ -f $pexfile && -r $pexfile ]] || usage "private-exempt file unreadable: $pexfile"
+  pshas=() n=0
+  while IFS= read -r l || [[ -n $l ]]; do   # the whole file is checked before anything of it is printed
+    n=$(( n + 1 ))
+    while [[ $l == [[:space:]]* ]]; do l=${l#?}; done
+    while [[ $l == *[[:space:]] ]]; do l=${l%?}; done
+    [[ -z $l || $l == '#'* ]] && continue
+    [[ $l =~ '^[0-9a-f]{40}$' ]] || usage "private-exempt file line $n: not a full 40-hex lower-case commit sha"
+    pshas+=("$l")
+  done < $pexfile
+  (( ${#pshas} )) || usage "private-exempt file has no sha: $pexfile"
+  print -r -- "release-check: private-list exemption: ${#pshas} commit(s)"
+  remotes=(${(f)"$(git for-each-ref --format='%(refname)' refs/remotes)"})
+  for s in $pshas; do
+    if ! git cat-file -e "$s^{commit}" 2>/dev/null; then
+      print -r -- "release-check: private-list exemption: ${s[1,12]} is not a commit of this repository — not exempt"
+      continue
+    fi
+    pub=0
+    for r in $remotes; do
+      [[ -n $r ]] && git merge-base --is-ancestor $s $r 2>/dev/null && { pub=1; break }
+    done
+    if (( ! pub )); then
+      print -r -- "release-check: private-list exemption: ${s[1,12]} is not on any remote-tracking ref — not exempt"
+      continue
+    fi
+    if ! git merge-base --is-ancestor $s $commit 2>/dev/null; then
+      print -r -- "release-check: private-list exemption: ${s[1,12]} is not reachable from $rev"
+      continue
+    fi
+    pexempt[$s]=1
+  done
 fi
 
 T=$work/tree
@@ -564,8 +610,9 @@ if [[ -n $tag ]]; then
 fi
 
 # ---- home data: every file version and every commit message reachable from the commit
-scan() { # FILE LABEL — the generic rules (unless the frozen shim) and the private list
-  local f=$1 label=$2 cat re l ln
+scan() { # FILE LABEL [EXEMPT] — the generic rules (unless the frozen shim) and the private list; EXEMPT (a commit's
+  # short sha) skips a private-list hit on line 1 only, the author line of that commit's metadata
+  local f=$1 label=$2 ex=${3:-} cat re l ln seen=0
   local -a hits names
   if ! sha $f || [[ $REPLY != $FROZEN_SHIM_SHA ]]; then
     for cat re in rfc1918-address $RE_RFC1918 mac-address $RE_MAC github-token $RE_TOKEN; do
@@ -581,7 +628,15 @@ scan() { # FILE LABEL — the generic rules (unless the frozen shim) and the pri
   fi
   if [[ -n $plist ]]; then
     hits=(${(f)"$(/usr/bin/grep -anFi -f $work/private.txt -- $f | /usr/bin/cut -d: -f1)"})
-    for ln in $hits; do [[ -n $ln ]] && RED home-private "$label line $ln: a value of the private list"; done
+    for ln in $hits; do
+      [[ -n $ln ]] || continue
+      if [[ -n $ex && $ln == 1 ]]; then
+        print -r -- "release-check: private-list exemption: commit $ex line 1 (author)"; seen=1; continue
+      fi
+      RED home-private "$label line $ln: a value of the private list"
+    done
+    [[ -z $ex ]] || (( seen )) \
+      || print -r -- "release-check: private-list exemption: commit $ex: no private-list hit on its author line"
   fi
 }
 typeset -A bpath
@@ -597,8 +652,11 @@ for l in ${(f)"$(print -rl -- ${(k)bpath} | git cat-file --batch-check='%(object
   scan $work/blob "${bpath[$o]}@${o[1,8]}"
 done
 for c in $commits; do
-  git log -1 --format='%an <%ae>%n%cn <%ce>%n%B' $c > $work/msg || { RED home-generic "commit ${c[1,12]}: cannot read"; continue }
-  scan $work/msg "commit ${c[1,12]} (message, author, committer)"
+  # --no-show-signature: log.showSignature would print the signature check above the author line
+  git log -1 --no-show-signature --no-use-mailmap --format='%an <%ae>%n%cn <%ce>%n%B' $c > $work/msg \
+    || { RED home-generic "commit ${c[1,12]}: cannot read"; continue }
+  (( ${+pexempt[$c]} )) && ex=${c[1,12]} || ex=
+  scan $work/msg "commit ${c[1,12]} (message, author, committer)" $ex
 done
 # --build: the annotated tag object itself (its tagger line and message), before anything is built
 if [[ -n $tag && $(git cat-file -t $tag 2>/dev/null) == tag ]]; then
