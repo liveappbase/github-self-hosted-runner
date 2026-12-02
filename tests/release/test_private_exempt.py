@@ -180,7 +180,9 @@ class PrivateExempt(unittest.TestCase):
         self.assertNotIn(VALUE, r.stdout + r.stderr)
         r = g.check('--private-exempt', g.exempt(' %s\t\r\n' % b))           # control: a valid file runs
         self.assertNotEqual(r.returncode, 2, r.stderr)
+        self.ran(r)
         self.assertEqual(private_reds(r, b), [])
+        self.assertEqual(len(exemption_lines(r, b)), 1, r.stdout)
 
     # E7: a sha in a comment line is not an exemption.
     def test_commented_sha_is_not_exempt(self):
@@ -208,11 +210,41 @@ class PrivateExempt(unittest.TestCase):
         self.ran(r)
         self.assertEqual(r.stdout.count('release-check: private-list exemption: %s is not reachable from HEAD' % x[:12]),
                          1, r.stdout)
-        self.assertEqual(r.stdout.count('release-check: private-list exemption: %s is not a commit of this '
-                                        'repository — not exempt' % unknown[:12]), 1, r.stdout)
+        # a valid-looking line that is no commit is named by its line number, never by its text
+        self.assertEqual(r.stdout.count('release-check: private-list exemption: line 2 is not a commit of this '
+                                        'repository — not exempt'), 1, r.stdout)
+        self.assertNotIn(unknown[:12], r.stdout + r.stderr)
         self.assertEqual(count(r), count(control))
         self.assertEqual(private_reds(r, b), [1])
-        self.assertFalse([l for l in reds(r) if x[:12] in l or unknown[:12] in l], r.stdout)
+        self.assertFalse([l for l in reds(r) if x[:12] in l], r.stdout)
+
+    # E11: an annotated tag's object sha is not a commit: not exempt, and the commit it points to stays RED.
+    def test_tag_object_sha_is_not_exempt(self):
+        g = Repo(self)
+        b = g.commit(author=PRIV)
+        g.git('tag', '-a', 'v1', '-m', 'v1')
+        g.push()
+        t = g.git('rev-parse', 'v1').strip()
+        self.assertNotEqual(t, b)
+        r = g.check('--private-exempt', g.exempt(t + '\n'))
+        self.ran(r)
+        self.assertEqual(r.stdout.count('release-check: private-list exemption: line 1 is not a commit of this '
+                                        'repository — not exempt'), 1, r.stdout)
+        self.assertEqual(private_reds(r, b), [1])
+
+    # E12: a file with no final newline: its last line is read like any other.
+    def test_no_final_newline(self):
+        g = Repo(self)
+        a = g.commit()
+        b = g.commit(author=PRIV)
+        g.push()
+        r = g.check('--private-exempt', g.exempt(b))
+        self.ran(r)
+        self.assertEqual(private_reds(r, b), [])
+        self.assertEqual(len(exemption_lines(r, b)), 1, r.stdout)
+        r = g.check('--private-exempt', g.exempt('%s\nnot a sha' % a))
+        self.assertEqual(r.returncode, 2)
+        self.assertIn('private-exempt file line 2: not a full 40-hex', r.stderr)
 
     # E9: a listed commit that is on no remote-tracking ref (not published) is not exempt.
     def test_unpublished_commit_is_not_exempt(self):
@@ -228,7 +260,9 @@ class PrivateExempt(unittest.TestCase):
                                         '— not exempt' % b[:12]), 1, r.stdout)
         g.push()                       # control: once published, it is exempt
         r = g.check('--private-exempt', p)
+        self.ran(r)
         self.assertEqual(private_reds(r, b), [])
+        self.assertEqual(len(exemption_lines(r, b)), 1, r.stdout)
 
     # E10: a signed commit with log.showSignature on: the author is still line 1.
     def test_signed_commit_with_show_signature(self):

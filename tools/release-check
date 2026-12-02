@@ -74,8 +74,8 @@
 #                  commit message reachable from REV, and (--build) in the tag object: its tagger line and message.
 #                  Exempt from THESE rules only: /Users/ci and /Users/admin (the guest's user), a line that holds the
 #                  marker "# release-check: allow", and the frozen shim (by hash).
-#   home-private   a value of the --private-list file, anywhere (the tag object too). Not the marker, not the shim
-#                  exempts it. The ONE exemption is --private-exempt FILE: for each commit FILE names, a hit on the
+#   home-private   a value of the --private-list file, anywhere (the tag object too). Neither the marker nor the
+#                  shim exempts it. The ONE exemption is --private-exempt FILE: for each commit FILE names, a hit on the
 #                  commit's AUTHOR line is not RED (a merge made on GitHub writes the merging account's email there,
 #                  and published history is never rewritten). Its committer line, its message, every file version,
 #                  the tag and every other commit are checked as before. FILE: one full 40-hex lower-case sha per
@@ -169,20 +169,23 @@ typeset -A pexempt
 if [[ -n $pexfile ]]; then
   [[ -f $pexfile && -r $pexfile ]] || usage "private-exempt file unreadable: $pexfile"
   pshas=() n=0
+  typeset -A pline
   while IFS= read -r l || [[ -n $l ]]; do   # the whole file is checked before anything of it is printed
     n=$(( n + 1 ))
     while [[ $l == [[:space:]]* ]]; do l=${l#?}; done
     while [[ $l == *[[:space:]] ]]; do l=${l%?}; done
     [[ -z $l || $l == '#'* ]] && continue
     [[ $l =~ '^[0-9a-f]{40}$' ]] || usage "private-exempt file line $n: not a full 40-hex lower-case commit sha"
-    pshas+=("$l")
+    pshas+=("$l"); pline[$l]=$n
   done < $pexfile
   (( ${#pshas} )) || usage "private-exempt file has no sha: $pexfile"
   print -r -- "release-check: private-list exemption: ${#pshas} commit(s)"
   remotes=(${(f)"$(git for-each-ref --format='%(refname)' refs/remotes)"})
   for s in $pshas; do
-    if ! git cat-file -e "$s^{commit}" 2>/dev/null; then
-      print -r -- "release-check: private-list exemption: ${s[1,12]} is not a commit of this repository — not exempt"
+    # an annotated tag's sha peels to a commit, so the sha itself must be the commit; named by its line number,
+    # never by its text (a 40-hex line that is no commit here could be anything)
+    if [[ $(git rev-parse --verify --quiet "$s^{commit}" 2>/dev/null) != $s ]]; then
+      print -r -- "release-check: private-list exemption: line ${pline[$s]} is not a commit of this repository — not exempt"
       continue
     fi
     pub=0
