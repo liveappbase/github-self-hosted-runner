@@ -36,7 +36,8 @@
 # Exit: 0 done (rotate: installed; restart: the proof says YES); 1 REFUSE; 2 usage; 3 restart's proof says NO; 4 the
 #   lock is held; 5 a config change waits for its restart.
 # Env: RUNNER_TOKEN_RETRY_PAUSE (s, default 20), RUNNER_TOKEN_QUIET_PAUSE (s, default 60), RUNNER_TOKEN_READY_PAUSE (s,
-#   default 15): the pauses, whole seconds.
+#   default 15): the pauses; RUNNER_TOKEN_VALIDATE_LIMIT (s, default 300, at least 1): the bound of each validate (then
+#   SIGTERM, and SIGKILL 10 s later). Each 1-4 digits, read as decimal; else a usage error.
 set -uo pipefail
 # THE HOST CONFIG: every value of this host (users, ports, addresses, names) is in HOST_CONF, root's file, never in
 # this script; linux-docker/host.conf.example names each key. Absent, not root's, writable by another user, a line that
@@ -64,10 +65,12 @@ LIVE=$R/${TOKEN_FILE}; NEXT=${LIVE}_next; OLD=$LIVE.old
 ME='~/build/bin/runner-token'   # this tool, as its texts name it (the release tree's copy)
 WAYBACK='The way back, ONLY while the old token still exists on GitHub'
 RETRY_PAUSE=${RUNNER_TOKEN_RETRY_PAUSE:-20} QUIET_PAUSE=${RUNNER_TOKEN_QUIET_PAUSE:-60} READY_PAUSE=${RUNNER_TOKEN_READY_PAUSE:-15}
-unset RUNNER_TOKEN_RETRY_PAUSE RUNNER_TOKEN_QUIET_PAUSE RUNNER_TOKEN_READY_PAUSE   # read: no child gets them
+VALIDATE_LIMIT=${RUNNER_TOKEN_VALIDATE_LIMIT:-300}
+unset RUNNER_TOKEN_RETRY_PAUSE RUNNER_TOKEN_QUIET_PAUSE RUNNER_TOKEN_READY_PAUSE RUNNER_TOKEN_VALIDATE_LIMIT   # read: no child gets them
 usage() { echo "usage: runner-token rotate|restart (rotate: the new token on stdin; linux-docker/README.md, \"Token rotation\")"; exit 2; }
-for v in "$RETRY_PAUSE" "$QUIET_PAUSE" "$READY_PAUSE"; do [[ $v =~ ^[0-9]{1,4}$ ]] || usage; done
+for v in "$RETRY_PAUSE" "$QUIET_PAUSE" "$READY_PAUSE" "$VALIDATE_LIMIT"; do [[ $v =~ ^[0-9]{1,4}$ ]] || usage; done
 RETRY_PAUSE=$((10#$RETRY_PAUSE)) QUIET_PAUSE=$((10#$QUIET_PAUSE)) READY_PAUSE=$((10#$READY_PAUSE))   # decimal: 0008 is 8
+VALIDATE_LIMIT=$((10#$VALIDATE_LIMIT)); [ "$VALIDATE_LIMIT" -ge 1 ] || usage   # timeout 0 would be no limit
 [ $# -eq 1 ] || usage
 case $1 in rotate|restart) MODE=$1 ;; *) usage ;; esac
 say() { printf 'runner-token: %s\n' "$*"; }
@@ -171,7 +174,10 @@ rotate() {
   try=0
   while :; do
     try=$((try + 1))
-    RUNNER_START_CONFIG=$W/config.toml "$HOME/bin/runner-start" validate > "$W/out" 2>&1 < /dev/null; rc=$?
+    # each try bounded (timeout: its own process group, KILL 10 s after TERM) and without the lock's fd 8, so a
+    # validate that hangs ends and never holds the lock past this run
+    RUNNER_START_CONFIG=$W/config.toml timeout -k 10 "$VALIDATE_LIMIT" "$HOME/bin/runner-start" validate > "$W/out" 2>&1 < /dev/null 8>&-; rc=$?
+    if [ "$rc" = 124 ] || [ "$rc" = 137 ]; then cls=TIMEOUT; break; fi
     cls=$("$HOME/bin/validate-class" "$rc" "$W/out" 2> /dev/null < /dev/null) || cls=
     [ "$cls" = API-ONLY ] && [ "$try" -lt 3 ] || break
     sleep "$RETRY_PAUSE"
@@ -183,6 +189,7 @@ rotate() {
     x=$(grep -m 1 '^  ✗ ' "$W/shown"); r=$(grep -m 1 '^runner-start: REFUSE ' "$W/shown")
     case $cls in
       API-ONLY) say "REFUSE GitHub did not accept the new token, or did not answer: nothing changed (validate tried $try times)" ;;
+      TIMEOUT) say "REFUSE validate did not end within $VALIDATE_LIMIT s (RUNNER_TOKEN_VALIDATE_LIMIT; it was stopped): the token was not proven: nothing changed"; x= ;;
       NON-API) say "REFUSE the token was NOT tested: ${r:-$x}"; x= ;;
       *) say "REFUSE validate's answer is ${cls:-not classed} (validate-class): the token was not proven: nothing changed" ;;
     esac
