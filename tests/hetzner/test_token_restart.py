@@ -29,6 +29,16 @@ from tests.hetzner.tokenlib import DELETE, HAND, NEW, OLD, WAY_BACK, Host
 SLOW = {'RUNNER_TOKEN_QUIET_PAUSE': '600'}   # with the fake clock: 60 min of reads in a few rounds
 
 
+def nr(**over):
+    """/healthz: both sets listed, not ready, every count 0 (OVER on each)."""
+    sets = []
+    for n in ('linux-ci-main', 'linux-ci-small'):
+        d = dict(name=n, ready=False, idle=0, busy=0, provisioning=0, removing=0, metrics={})
+        d.update(over)
+        sets.append(d)
+    return {'scale_sets': sets}
+
+
 def rotated(test, fake=False):
     """A Host whose live file was just rotated (`.old` = OLD, live = NEW, its ctime the rename's) and whose runscaler
     started at or before that ctime; with FAKE, the fake clock from then on (10 s ahead of the real one)."""
@@ -169,6 +179,7 @@ class Quiet(unittest.TestCase):
             'not ready and desired_runners 1': lambda h: h.both(ready=False, metrics={'desired_runners': 1}),
             'no answer': lambda h: h.curl.update(healthz=None),
             'metrics null': lambda h: h.both(metrics=None),
+            'absent, then not ready and busy 1': lambda h: h.curl.update(healthz_seq=[{'scale_sets': []}, nr(busy=1)] * 200),
         }
         for why, setup in cases.items():
             with self.subTest(why):
@@ -180,10 +191,13 @@ class Quiet(unittest.TestCase):
                 self.assertGreaterEqual(len([e for e in h.events() if e == 'healthz read']), 6, 'it read again')
 
     def test_readiness_alone_gets_the_hand_restart_and_no_restart(self):
+        """F12: also a line idle.jq joins from the two reads ("SET: absent from /healthz, not ready") when each of its
+        reasons is a readiness reason; any work reason (test_a_pool_that_is_not_quiet_is_not_restarted) gets none."""
         cases = {
             'listed, not ready, every count 0': lambda h: h.both(ready=False),
             'a set not listed, every count 0': lambda h: h.healthz_sets({'name': 'linux-ci-main'}),
             'no set listed at all': lambda h: h.healthz_sets(),
+            'absent on one read, not ready on the other': lambda h: h.curl.update(healthz_seq=[{'scale_sets': []}, nr()] * 200),
         }
         for why, setup in cases.items():
             with self.subTest(why):

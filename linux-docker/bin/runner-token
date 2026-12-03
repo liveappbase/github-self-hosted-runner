@@ -310,8 +310,11 @@ restart() {
   done
   if ! quiet; then
     say "REFUSE not quiet within 60 min of reads (the last: $IDLE_WHY): nothing done"
+    # the hand line: every line of the last verdict is "SET: REASON[, REASON]" (idle.jq joins the two reads'
+    # reasons) whose every REASON is a readiness one
     if jq -e --arg sets "$SETS" '.verdict == "not-idle" and (.lines | length) > 0
-         and all(.lines[]; . as $l | any($sets | split(" ")[]; $l == "\(.): not ready" or $l == "\(.): absent from /healthz"))' \
+         and all(.lines[]; index(": ") as $i | $i != null and (.[:$i] as $s | any($sets | split(" ")[]; . == $s))
+           and all(.[$i + 2:] | split(", ")[]; . == "not ready" or . == "absent from /healthz"))' \
          "$W/idle" > /dev/null 2>&1 < /dev/null; then
       say "the pool is not quiet only because a set is not ready or not listed (it serves no job): at a QUIET time: \`systemctl --user restart runscaler\`, then \`$ME restart\` again for the proof"
     fi
