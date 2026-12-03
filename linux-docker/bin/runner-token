@@ -282,9 +282,14 @@ unit_ok() {   # runscaler's unit: enabled, active and not frozen (unit_read, the
 }
 
 restart() {
-  local p i c d
+  local p i c d e
   unit_ok
   live_ok
+  # runner-start honours RUNNER_START_CONFIG: a unit that sets it may run another config (another token file) than
+  # the one this proves
+  e=$(exec 8>&- 9>&-; systemctl --user show runscaler -p Environment 2> /dev/null < /dev/null) \
+    || die "systemd's answer about runscaler's Environment cannot be read: nothing done"
+  [[ $e != *RUNNER_START_CONFIG=* ]] || die "runscaler's unit sets RUNNER_START_CONFIG (systemctl --user show runscaler -p Environment): it may start on another config and token file than $CFG and $LIVE, which this proves. Remove that setting (a unit drop-in), then this again; nothing done"
   p=$(proc_now)
   i=$(install_of "$CFG" "$WINDOWS")
   if unstarted "$p" "$i"; then
