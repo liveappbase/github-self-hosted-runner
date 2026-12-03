@@ -194,8 +194,11 @@ rotate() {
   done
   if [ "$cls" != PASS ]; then
     # the lines that may be shown: none that holds the new token or the live one (`_next` and the live file are the
-    # fixed-string patterns), so no token reaches a variable, the output or a trace
-    grep -v -F -f "$NEXT" -- "$W/out" 2> /dev/null < /dev/null | grep -v -F -f "$LIVE" > "$W/shown" 2> /dev/null
+    # fixed-string patterns, read by grep from a pipe: no token reaches a variable, the output or a trace). An empty
+    # line is no pattern (it would match every line); a pattern file that cannot be read gives the empty pattern, so
+    # then nothing is shown
+    grep -v -F -f <(grep -v '^$' -- "$NEXT" 2> /dev/null < /dev/null; [ $? -lt 2 ] || echo) -- "$W/out" 2> /dev/null < /dev/null \
+      | grep -v -F -f <(grep -v '^$' -- "$LIVE" 2> /dev/null < /dev/null; [ $? -lt 2 ] || echo) > "$W/shown" 2> /dev/null
     x=$(grep -m 1 '^  ✗ ' "$W/shown"); r=$(grep -m 1 '^runner-start: REFUSE ' "$W/shown")
     case $cls in
       API-ONLY) say "REFUSE GitHub did not accept the new token, or did not answer: nothing changed (validate tried $try times)" ;;

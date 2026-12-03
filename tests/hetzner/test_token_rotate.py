@@ -485,6 +485,40 @@ class LeakInRefusal(unittest.TestCase):
                 for t in (NEW, OLD):
                     self.assertEqual(seen.count(t), 0, t)
 
+    def test_an_empty_line_in_the_live_file_hides_no_validate_line(self):
+        """G6: the live file's empty line (OLD and two newlines, a shape runner-start loads as OLD) is no pattern: the
+        filter would drop every line with it. Under `bash -x`: an API `  ✗ ` line that holds no token is shown; the
+        validate line that holds OLD is not, and OLD is in no output, trace or log. The control: a `  ✗ ` line that
+        holds OLD is not shown. And a pattern file the filter cannot read shows nothing (here a grep that fails on the
+        live file's read: a plain live file, a `  ✗ ` line that holds OLD)."""
+        for why, out, shown in (
+                ('a ✗ line with no token', API + 'Error: the token %s was refused\n' % OLD, True),
+                ('a ✗ line that holds the live token', API.replace('401', OLD + ' 401') + 'Error: validation failed\n',
+                 False),
+                ('the live file cannot be read by the filter', API.replace('401', OLD + ' 401'), False)):
+            with self.subTest(why):
+                h = Host(self)
+                if 'cannot be read' in why:
+                    h.write(h.path('stubs', 'grep'), '#!/bin/bash\nif [ "$*" = "-v ^$ -- %s" ]; then exit 2; fi\n'
+                            'exec /usr/bin/grep "$@"\n' % h.live, 0o755)
+                else:
+                    h.write(h.live, OLD + '\n\n', 0o600)
+                b = snap(h)
+                h.runner = {'rc': 1, 'out': out}
+                r = h.rotate(x=True)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn('GitHub did not accept the new token', r.stdout)
+                self.assertIn('+ ', r.stderr, 'the trace ran')
+                unchanged(self, h, b, r)
+                (self.assertIn if shown else self.assertNotIn)('  ✗ scaleset[0]', r.stdout)
+                seen = r.stdout + r.stderr
+                for d, _, names in os.walk(h.path('logs')):
+                    for n in names:
+                        with open(os.path.join(d, n), errors='replace') as f:
+                            seen += f.read()
+                for t in (NEW, OLD):
+                    self.assertEqual(seen.count(t), 0, t)
+
 
 def lock_free(h):
     """pool-image.lock can be taken now (a new open, flock -n): no process holds it."""
