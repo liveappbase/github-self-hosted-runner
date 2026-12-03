@@ -8,7 +8,7 @@ program under test):
 - `sleep` returns at once (until Pool.fake_clock puts the fake clock's sleep there): healthz_pair's 3 s pause and every
   RUNNER_TOKEN_* pause cost no time;
 - `systemctl --user show runscaler -p FreezerState` answers systemd.json's `freezer` (default `running`), logged as
-  the pool stub logs a call; tap `on_restart`: `noop` (the restart is logged and does nothing: the process did not
+  the pool stub logs a call (and its fds 8 and 9); the pool stub gets the caller's fds; tap `on_restart`: `noop` (the restart is logged and does nothing: the process did not
   restart) or `freeze` (after the restart, the unit reads frozen);
 - `curl` counts its /healthz reads; tap `at_read` {N: [ACTION...]} acts once the Nth read is answered: `freeze` (the
   unit reads frozen), `restart` (an independent restart of runscaler, hzlib's: its start is the clock now);
@@ -49,18 +49,31 @@ sys.path.insert(0, SB + '/stubs')
 import hzlib
 a = sys.argv[1:]
 tap = hzlib.load('tap.json', {})
-if a[:3] == ['--user', 'show', 'runscaler'] and 'FreezerState' in a:
+def fd_open(n):
+    try:
+        os.fstat(n)
+        return True
+    except OSError:
+        return False
+
+
+def log():
     with open(SB + '/logs/systemctl.log', 'a') as f:
         f.write(' '.join(a) + '\n')
+    with open(SB + '/logs/systemctl-fds.log', 'a') as f:
+        f.write(json.dumps({'argv': a, 'fd8': fd_open(8), 'fd9': fd_open(9)}) + '\n')
+
+
+if a[:3] == ['--user', 'show', 'runscaler'] and 'FreezerState' in a:
+    log()
     v = hzlib.load('systemd.json').get('freezer', 'running')
     print(v if '--value' in a else 'FreezerState=' + v)
     sys.exit(0)
 if a[:3] == ['--user', 'restart', 'runscaler'] and tap.get('on_restart') == 'noop':
-    with open(SB + '/logs/systemctl.log', 'a') as f:
-        f.write(' '.join(a) + '\n')
+    log()
     hzlib.event('restart noop')
     sys.exit(0)
-r = __import__('subprocess').run([SB + '/stubs/systemctl.pool'] + a)
+r = __import__('subprocess').run([SB + '/stubs/systemctl.pool'] + a, close_fds=False)   # its fds: the pool stub logs them
 if r.returncode == 0 and a[:3] == ['--user', 'restart', 'runscaler'] and tap.get('on_restart') == 'freeze':
     st = hzlib.load('systemd.json')
     st['freezer'] = 'frozen'
@@ -77,7 +90,7 @@ import hzlib
 a = sys.argv[1:]
 if not any(x.endswith('/healthz') for x in a):
     os.execv(SB + '/stubs/curl.pool', [SB + '/stubs/curl.pool'] + a)
-r = subprocess.run([SB + '/stubs/curl.pool'] + a)
+r = subprocess.run([SB + '/stubs/curl.pool'] + a, close_fds=False)
 tap = hzlib.load('tap.json', {})
 tap['hz_reads'] = tap.get('hz_reads', 0) + 1
 hzlib.save('tap.json', tap)

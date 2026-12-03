@@ -368,12 +368,14 @@ class TempConfig(unittest.TestCase):
 @needs_container
 class Leak(unittest.TestCase):
     def test_the_token_is_in_no_output_and_no_log_under_bash_x(self):
-        """rotate under `bash -x`: neither token appears in stdout, stderr or any stub log."""
+        """rotate and restart under `bash -x`: neither token appears in stdout, stderr or any stub log."""
         h = Host(self)
         r1 = h.rotate(x=True)
         self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
         self.assertIn('+ ', r1.stderr, 'the trace ran')
-        text = r1.stdout + r1.stderr
+        r2 = h.restart(x=True)
+        self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+        text = r1.stdout + r1.stderr + r2.stdout + r2.stderr
         for d, _, names in os.walk(h.path('logs')):
             for n in names:
                 with open(os.path.join(d, n), errors='replace') as f:
