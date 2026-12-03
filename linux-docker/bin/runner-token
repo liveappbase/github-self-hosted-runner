@@ -12,27 +12,35 @@
 # rotate: the new token on STDIN (never an argument, an env var or a shell variable). It refuses, changing nothing, when
 #   `<file>_next` is there (a cut run: `rm` it), when the live file is not RS_USER's, when `<file>.old` is there (a rotate
 #   not finished, or nothing to go back to: each says its exit), or when stdin is not 20-255 bytes of [A-Za-z0-9_] after
-#   at most one trailing newline is stripped, or is the live token already. The token goes into `<file>_next` (0600,
-#   never over a file). VALIDATED BEFORE ANY SWAP: a temp copy of config.toml whose every `token = "env:<TOKEN_ENV>"`
+#   at most one trailing newline is stripped, or is the live token already (compared as runner-start loads a token:
+#   `$(cat)`, trailing newlines stripped; a file that cannot be read is never "another token"). The token goes into
+#   `<file>_next` (0600, never over a file; this run's from its open, so a write that fails leaves none). VALIDATED
+#   BEFORE ANY SWAP: a temp copy of config.toml whose every `token = "env:<TOKEN_ENV>"`
 #   line names `<TOKEN_ENV>_NEXT` (runner-start reads that env from `<file>_next`) is validated by `runner-start
-#   validate` and classed by validate-class: only PASS installs; API-ONLY is tried 3 times (RUNNER_TOKEN_RETRY_PAUSE
-#   apart); a refusal shows the verdict and runscaler's `  ✗ ` line only. On PASS: `_next` synced, `ln -f live
+#   validate` (each try under timeout: RUNNER_TOKEN_VALIDATE_LIMIT, without fd 8) and classed by validate-class: only
+#   PASS installs; API-ONLY is tried 3 times (RUNNER_TOKEN_RETRY_PAUSE apart); a refusal shows the verdict and
+#   runscaler's `  ✗ ` line only, never a line that holds the new or the live token. On PASS: `_next` synced, `ln -f live
 #   live.old`, `mv -f _next live`. The rename sets the live file's CTIME, `restart`'s AFTER (an mtime would be `_next`'s
 #   write time, before the validate): a ctime after the rename older than the clock's second read just before it
 #   refuses, with the way back. runscaler is not restarted.
 # restart: runscaler starts on the token file on disk, proven. It refuses (and offers no way back) unless runscaler's
-#   unit is enabled, active and not frozen; exit 5 when config.toml was installed after the running process started (a
-#   config change waits for its restart: the next step is named). SKIP: no restart when THE RUNS RULE (runner-facts.sh's
-#   `runs`) says the process started after the live file's ctime. Else it waits for a QUIET pool, by core/idle.jq alone
-#   over healthz_pair (an empty state: no set is excused), for 60 min of reads (RUNNER_TOKEN_QUIET_PAUSE apart); not
-#   quiet: REFUSE, and when the last read's only reasons are readiness (a set not listed or not ready), the hand
-#   restart. Right before the restart FreezerState and SKIP are read again; the clock must be past the live file's ctime
-#   second (at most 5 s of waiting); `systemctl --user restart runscaler` keeps fd 8, so a long drain keeps the lock.
-#   THE PROOF: the RUNS RULE with AFTER = the live file's ctime AND `pool-ready` READY (up to 40 reads,
-#   RUNNER_TOKEN_READY_PAUSE apart). YES with a `.old` of other bytes: THE DELETE LINE (the old token may be deleted on
+#   unit is enabled, active and not frozen, the live token file is a non-empty regular 0600 file of RS_USER (what
+#   runner-start starts on; a stat that fails refuses), and the unit's Environment does not set RUNNER_START_CONFIG
+#   (another config); exit 5 when config.toml was installed after the running process started (a config change waits
+#   for its restart: the next step is named). SKIP: no restart when THE RUNS RULE (runner-facts.sh's `runs`) says the
+#   process started after the live file's ctime. Else the clock must be past the live file's ctime second (at most 5 s
+#   of waiting), then it waits for a QUIET pool, by core/idle.jq alone over healthz_pair (an empty state: no set is
+#   excused), for 60 min of reads (RUNNER_TOKEN_QUIET_PAUSE apart); not quiet: REFUSE, and when every reason of the last
+#   verdict is a readiness one (a set not listed or not ready, also joined from the two reads), the hand restart.
+#   Between the quiet pair's last read and the restart only this is read again: the token file, and the unit (enabled,
+#   active, FreezerState, and SKIP from its start time); `systemctl --user restart runscaler` keeps fd 8, so a long
+#   drain keeps the lock. THE PROOF: the RUNS RULE with AFTER = the live file's ctime AND `pool-ready` READY (up to 40
+#   reads, RUNNER_TOKEN_READY_PAUSE apart), all of one process (its PID and start read before the READY reads and again
+#   after the runs rule). YES with a `.old` of other bytes: THE DELETE LINE (the old token may be deleted on
 #   GitHub, then `rm .old`); NO: its cause, then the way back with its condition (only while the old token still exists).
 # LIMITS: a backward clock step soon after a runscaler crash-restart can give a false YES (a start stamped after a later
-#   rename), as in pool-image.sh; the tests stub runscaler, so what real runscaler validate prints is not proven here.
+#   rename), as in pool-image.sh; the tests stub runscaler, so what real runscaler validate prints is not proven here;
+#   a writer of ~/.config/runner other than RS_USER's own tools, and an EnvironmentFile= of the unit, are not checked.
 # Exit: 0 done (rotate: installed; restart: the proof says YES); 1 REFUSE; 2 usage; 3 restart's proof says NO; 4 the
 #   lock is held; 5 a config change waits for its restart.
 # Env: RUNNER_TOKEN_RETRY_PAUSE (s, default 20), RUNNER_TOKEN_QUIET_PAUSE (s, default 60), RUNNER_TOKEN_READY_PAUSE (s,

@@ -136,7 +136,7 @@ Change the token before it expires. `~/build/bin/runner-token`, as RS_USER, does
 What `restart` ends with:
 - `YES` (exit 0): runscaler runs the token on disk.
 - `NO` (exit 3): it names why, for example: the process did not restart, or the sets were not READY within 10 minutes (the new token may be refused by GitHub, or GitHub is slow). With a `.old` of another token, it also prints the way back (below).
-- `REFUSE` (exit 1): the unit is not enabled, not active or frozen (each with its fix); the pool was not quiet within 60 minutes; or the host clock is behind the token file's change time. Nothing was restarted.
+- `REFUSE` (exit 1): the unit is not enabled, not active or frozen, also when that changed during the wait (each with its fix); the token file is not a non-empty `0600` file of RS_USER; the unit sets `RUNNER_START_CONFIG`; the pool was not quiet within 60 minutes; or the host clock is behind the token file's change time. Nothing was restarted.
 - exit 4: an image change or an install holds the lock: try later. `rotate` too.
 - exit 5: config.toml is newer than the running runscaler, so a config change waits for its restart. The line says what to check first (`~/bin/runner-updater status`), then how to restart by hand at a quiet time.
 
