@@ -611,6 +611,28 @@ class Stamp(unittest.TestCase):
 
 
 class Release(unittest.TestCase):
+    def test_the_readme_rotate_line_keeps_the_exit_of_ssh_after_unset_t(self):
+        """F15: linux-docker/README.md's rotate line (zsh, on the operator's machine) ends with `unset t`, which must
+        not hide a failed ssh or rotate: it prints that exit and the line ends with it. Run in zsh where there is one
+        (the operator's macOS; the CI containers have none: skipped), with `ssh` a function that reads the token from
+        stdin and exits 3 (and the control: 0)."""
+        import shutil
+        import subprocess
+        with open(os.path.join(REPO, 'linux-docker', 'README.md')) as f:
+            lines = [l.strip() for l in f if "~/build/bin/runner-token rotate'" in l]
+        self.assertEqual(len(lines), 1, lines)
+        zsh = shutil.which('zsh')
+        if not zsh:
+            self.skipTest('no zsh here (the line is zsh)')
+        for rc in (3, 0):
+            with self.subTest(ssh_exit=rc):
+                body = 'ssh() { [ "$(cat)" = %s ] || return 9; return %d; }\n' % (NEW, rc)
+                p = subprocess.run([zsh, '-f', '-c', body + lines[0].replace('<RS_USER>@<host>', 'u@h')],
+                                   input=NEW + '\n', capture_output=True, text=True, timeout=60)
+                self.assertEqual(p.returncode, rc, p.stdout + p.stderr)
+                self.assertIn('exit %d' % rc, p.stdout)
+                self.assertNotIn(NEW, p.stdout + p.stderr)
+
     def test_runner_token_is_an_executable_bash_file_of_the_tree(self):
         p = os.path.join(REPO, 'linux-docker', 'bin', 'runner-token')
         self.assertEqual(mode(p), 0o755)

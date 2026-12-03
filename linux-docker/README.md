@@ -121,9 +121,9 @@ Change the token before it expires. `~/build/bin/runner-token`, as RS_USER, does
 1. **A new token (on GitHub).** Create a NEW token with the same settings as the old one (Install step 8), and do not use "Regenerate token" on the old one. Both tokens then work until you delete the old one, so the host keeps serving jobs with the old token until its restart. If the organization requires an owner to approve the token, wait until GitHub shows it as approved: until then `rotate` refuses it.
 2. **rotate (RS_USER).** From a hidden prompt: the token goes on stdin, never into a command line:
    ```
-   read -rs "t?GitHub token: " && print -rn -- "$t" | ssh <RS_USER>@<host> '~/build/bin/runner-token rotate'; unset t
+   read -rs "t?GitHub token: " && print -rn -- "$t" | ssh <RS_USER>@<host> '~/build/bin/runner-token rotate'; rc=$?; unset t; print "exit $rc"; (exit $rc)
    ```
-   It writes the token to `<TOKEN_FILE>_next`, runs `runner-start validate` on a copy of config.toml that names that file, and only on PASS keeps the live file as `<TOKEN_FILE>.old` and renames the new one over `<TOKEN_FILE>`. It must end with `NEW TOKEN WRITTEN AND VALID`. A refusal changes nothing and names its fix. It restarts nothing.
+   It writes the token to `<TOKEN_FILE>_next`, runs `runner-start validate` on a copy of config.toml that names that file, and only on PASS keeps the live file as `<TOKEN_FILE>.old` and renames the new one over `<TOKEN_FILE>`. It must end with `NEW TOKEN WRITTEN AND VALID` and `exit 0`. A refusal changes nothing and names its fix. It restarts nothing.
 3. **restart (RS_USER), at a quiet time.** It waits up to 60 minutes for the pool to be quiet (the updater's own idle rule), restarts runscaler (a drain: it ends when no job runs, at most 70 minutes), and then proves that runscaler runs the token on disk: the process started after the token file changed, and both sets are READY (it waits up to 10 minutes for that). If runscaler already started after the change, it restarts nothing and gives only the proof:
    ```
    ssh -o ServerAliveInterval=60 <RS_USER>@<host> '~/build/bin/runner-token restart'
