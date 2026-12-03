@@ -544,13 +544,14 @@ class ValidateLimit(unittest.TestCase):
                 self.assertEqual(validates(h), [])
 
 
-# THE KILLS: (command, when, Nth call, text in its arguments, after the PASS?) -> each step of rotate
+# THE KILLS: (command, when, Nth call, text in its arguments, after the rename?) -> each step of rotate. Only a kill
+# after the rename (`mv`) may leave the new token in the live file; at every step before it, only the old one (F13)
 KILLS = [('head', 'after', 1, '257', False), ('truncate', 'after', 1, '', False),
          ('python3', 'after', 1, '_next', False),   # same_token: the "already this token" compare
          ('sed', 'after', 1, '_NEXT', False), ('runner-start', 'before', 1, 'validate', False),
-         ('runner-start', 'after', 1, 'validate', False), ('validate-class', 'after', 1, '', True),
-         ('sync', 'after', 1, '', True), ('ln', 'before', 1, '', True), ('ln', 'after', 1, '', True),
-         ('mv', 'before', 1, '', True), ('mv', 'after', 1, '', True), ('stat', 'after', 1, '%Z', True)]
+         ('runner-start', 'after', 1, 'validate', False), ('validate-class', 'after', 1, '', False),
+         ('sync', 'after', 1, '', False), ('ln', 'before', 1, '', False), ('ln', 'after', 1, '', False),
+         ('mv', 'before', 1, '', False), ('mv', 'after', 1, '', True), ('stat', 'after', 1, '%Z', True)]
 
 
 def follow(test, h):
@@ -575,7 +576,7 @@ def follow(test, h):
 @needs_container
 class Kill(unittest.TestCase):
     def test_a_sigkill_at_each_step_leaves_the_old_or_the_validated_token_and_a_way_on(self):
-        for name, when, n, text, passed in KILLS:
+        for name, when, n, text, renamed in KILLS:
             with self.subTest('%s %s' % (when, name)):
                 h = Host(self)
                 h.kill(name, when, n, text)
@@ -583,7 +584,7 @@ class Kill(unittest.TestCase):
                 self.assertEqual(r.returncode, -9, r.stdout + r.stderr)
                 self.assertIn('kill %s %s %d' % (when, name, n), h.events())
                 live = h.bytes(h.live)
-                self.assertIn(live, (OLD.encode(), NEW.encode()) if passed else (OLD.encode(),),
+                self.assertIn(live, (OLD.encode(), NEW.encode()) if renamed else (OLD.encode(),),
                               'the live file after a kill %s %s' % (when, name))
                 h.unkill()
                 outs = follow(self, h)
