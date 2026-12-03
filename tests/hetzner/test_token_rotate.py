@@ -209,6 +209,23 @@ class Input(unittest.TestCase):
                 unchanged(self, h, b, r)
                 self.assertEqual(validates(h), [])
 
+    def test_a_compare_that_fails_before_it_compares_is_never_another_token(self):
+        """G1: Python exits 1 for an uncaught exception too, so only the compare itself may say "another token": a
+        python3 that exits 1 before it compares (the pasted token = the live one) refuses, no validate, no swap, no
+        `_next`. The control: the real compare and a new token installs."""
+        h = Host(self)
+        b = snap(h)
+        h.compare_fails()
+        r = h.rotate(OLD + '\n')
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn('cannot be read', r.stdout)
+        unchanged(self, h, b, r)
+        self.assertEqual(validates(h), [])
+        os.remove(h.path('stubs', 'python3'))
+        r = h.rotate()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(h.bytes(h.live), NEW.encode())
+
     def test_the_same_token_refuses_already_and_writes_nothing(self):
         h = Host(self)
         b = snap(h)

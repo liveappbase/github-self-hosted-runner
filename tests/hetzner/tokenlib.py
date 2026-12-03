@@ -378,6 +378,12 @@ class Host(Pool):
         """No kill from now on (the stubs stay, and run the real commands)."""
         self.write(self.path('kill.json'), json.dumps({'name': '', 'when': '', 'n': 0, 'text': ''}))
 
+    def compare_fails(self):
+        """From now on `python3` (PATH) exits 1 before it runs anything when its last argument is the live token file:
+        an interpreter that fails before it compares (Python's exit for an uncaught exception is 1 too)."""
+        self.write(self.path('stubs', 'python3'), '#!/bin/bash\nif [ "${@: -1}" = %s ]; then exit 1; fi\n'
+                   'exec /usr/bin/python3 "$@"\n' % self.live, 0o755)
+
     def stat_z(self, value):
         """From now on `stat -c %Z -- LIVE` prints VALUE (every other stat is the real one)."""
         self.write(self.path('stubs', 'stat'), '#!/bin/bash\nif [ "$*" = "-c %%Z -- %s" ]; then echo %d; exit 0; fi\n'

@@ -13,9 +13,9 @@
 #   `<file>_next` is there (a cut run: `rm` it), when the live file is not RS_USER's, when `<file>.old` is there (a rotate
 #   not finished, or nothing to go back to: each says its exit), or when stdin is not 20-255 bytes of [A-Za-z0-9_] after
 #   at most one trailing newline is stripped, or is the live token already (compared as runner-start loads a token:
-#   `$(cat)`, trailing newlines stripped; a file that cannot be read is never "another token"). The token goes into
-#   `<file>_next` (0600, never over a file; this run's from its open, so a write that fails leaves none). VALIDATED
-#   BEFORE ANY SWAP: a temp copy of config.toml whose every `token = "env:<TOKEN_ENV>"`
+#   `$(cat)`, trailing newlines stripped; a file that cannot be read, or a compare that fails, is never "another
+#   token"). The token goes into `<file>_next` (0600, never over a file; this run's from its open, so a write that fails
+#   leaves none). VALIDATED BEFORE ANY SWAP: a temp copy of config.toml whose every `token = "env:<TOKEN_ENV>"`
 #   line names `<TOKEN_ENV>_NEXT` (runner-start reads that env from `<file>_next`) is validated by `runner-start
 #   validate` (each try under timeout: RUNNER_TOKEN_VALIDATE_LIMIT, without fd 8) and classed by validate-class: only
 #   PASS installs; API-ONLY is tried 3 times (RUNNER_TOKEN_RETRY_PAUSE apart); a refusal shows the verdict and
@@ -123,7 +123,8 @@ f=token-$(printf %s "${envs#RUNNER_TOKEN_}" | tr 'A-Z' 'a-z')   # runner-start's
 { [ -f "$LIVE" ] && [ ! -L "$LIVE" ]; } || die "no token file $LIVE (a plain file; linux-docker/README.md, Install step 8): nothing changed"
 
 # same_token A B: 0 A and B hold the same token as runner-start loads it (`$(cat FILE)`: its trailing newlines stripped),
-# 1 another token, anything else: a file that cannot be read (never "another"). The bytes stay in python3's memory.
+# 3 another token (only the compare itself exits 3), anything else (a file that cannot be read, a python3 that fails
+# before it compares: 1 is Python's exit for an uncaught exception): never "another". The bytes stay in python3's memory.
 same_token() {
   python3 -I -c '
 import sys
@@ -131,13 +132,13 @@ try:
     a, b = [open(p, "rb").read().rstrip(b"\n") for p in sys.argv[1:3]]
 except OSError:
     sys.exit(2)
-sys.exit(0 if a == b else 1)' "$1" "$2" 2> /dev/null < /dev/null
+sys.exit(0 if a == b else 3)' "$1" "$2" 2> /dev/null < /dev/null
 }
 differs() {   # `.old` holds another token (a compare that cannot read it: not another)
   local rc
   [ -e "$OLD" ] && ! [ "$OLD" -ef "$LIVE" ] || return 1
   same_token "$OLD" "$LIVE"; rc=$?
-  [ "$rc" = 1 ]
+  [ "$rc" = 3 ]
 }
 
 rotate() {
@@ -152,7 +153,7 @@ rotate() {
     if [ "$rc" = 0 ]; then
       die "$OLD holds the token that is on disk: nothing to go back to: \`rm $OLD\`, then rotate again; nothing changed"
     fi
-    [ "$rc" = 1 ] || die "$OLD or $LIVE cannot be read: check them; nothing changed"
+    [ "$rc" = 3 ] || die "$OLD or $LIVE cannot be read: check them; nothing changed"
     die "a rotate is not finished: $OLD holds the token before it. If the old token still exists on GitHub: run \`$ME restart\`. If you already deleted the old token on GitHub: \`rm $OLD\`. Nothing changed"
   fi
   # the token: stdin into _next, never over a file (noclobber: O_EXCL), never through a shell variable. `_next` is this
@@ -170,7 +171,7 @@ rotate() {
   fi
   same_token "$NEXT" "$LIVE"; rc=$?
   [ "$rc" != 0 ] || die "already this token: $LIVE holds it; nothing changed"
-  [ "$rc" = 1 ] || die "$LIVE cannot be read: nothing changed"
+  [ "$rc" = 3 ] || die "$LIVE cannot be read: nothing changed"
   # VALIDATED BEFORE ANY SWAP: every set's token line names <TOKEN_ENV>_NEXT, which runner-start reads from _next
   W=$(mktemp -d) || die "cannot make a temp folder: nothing changed"
   sed "s/^token = \"env:${TOKEN_ENV}\"\$/token = \"env:${TOKEN_ENV}_NEXT\"/" "$CFG" > "$W/config.toml" \
