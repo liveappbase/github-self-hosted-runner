@@ -20,12 +20,16 @@ program under test):
   tap `after_ready` [ACTION...] acts once right after the first READY answer: `not-ready` (/healthz lists every set,
   none ready) or hzlib's (`restart`: a new process, its start the clock now);
 - ~/bin/runner (runscaler): each `validate --config FILE` copies FILE to logs/validated-N.toml; tap `age_next` sets the
-  mtime of the token file's `_next` back 10 s (a start can then fall between its write and the rename);
+  mtime of the token file's `_next` back 10 s (a start can then fall between its write and the rename); tap
+  `want_next` (Host.expect_next; Host.rotate sets it to the token it pastes): the value runner-start loaded under
+  <TOKEN_ENV>_NEXT must have that sha256 (compared in memory; logs/next.log gets `match` or `other`, never a value),
+  else it answers GitHub's 401 API line, exit 1, and runs no runscaler substitute;
 - ~/bin/validate-class: tap `class` {rc, out} answers instead of the real one;
 - KILLS (Host.kill): a substitute of a command that SIGKILLs runner-token's whole process group (each cell starts it in
   a session of its own) before or after the Nth call of that command whose arguments hold a given text.
 """
 import fcntl
+import hashlib
 import json
 import os
 import shutil
@@ -152,7 +156,7 @@ sys.exit(r.returncode)
 
 RUNNER_TAP = r'''#!/usr/bin/python3 -I
 # ~/bin/runner (runscaler), the token cells' tap in front of the pool's substitute (tests/hetzner/tokenlib.py)
-import json, os, shutil, sys, time
+import hashlib, json, os, shutil, sys, time
 SB = @SB@
 sys.path.insert(0, SB + '/stubs')
 import hzlib
@@ -167,6 +171,15 @@ if a[:1] == ['validate'] and '--config' in a:
         t = time.time() - 10
         os.utime(tap['age_next'], (t, t))
         hzlib.event('aged %s to %d' % (os.path.basename(tap['age_next']), int(t)))
+    if tap.get('want_next'):               # the sha256 of the token runner-start must have loaded under *_NEXT
+        vals = [v for k, v in os.environ.items() if k.startswith('RUNNER_TOKEN_') and k.endswith('_NEXT')]
+        ok = len(vals) == 1 and hashlib.sha256(vals[0].encode()).hexdigest() == tap['want_next']
+        with open(SB + '/logs/next.log', 'a') as f:   # the verdict only, never a value
+            f.write(('match' if ok else 'other') + '\n')
+        if not ok:                         # GitHub refuses a token it does not know: the API line, exit 1
+            sys.stdout.write('  \u2717 scaleset[0] "linux-ci-main" GitHub API: failed to create new actions service '
+                             'request: 401 Unauthorized\nError: validation failed\n')
+            sys.exit(1)
 os.execv(me + '.pool', [me + '.pool'] + a)
 '''
 
@@ -290,7 +303,14 @@ class Host(Pool):
         return subprocess.CompletedProcess(argv, p.returncode, out.decode('utf-8', 'replace'),
                                            err.decode('utf-8', 'replace')), p.pid
 
+    def expect_next(self, token):
+        """The validate substitute answers PASS only when runner-start loaded TOKEN under <TOKEN_ENV>_NEXT."""
+        self.tap(want_next=hashlib.sha256(token.encode()).hexdigest())
+
     def rotate(self, text=NEW + '\n', **kw):
+        """rotate with TEXT on stdin; the validate substitute expects TEXT (one trailing newline stripped) under
+        <TOKEN_ENV>_NEXT (expect_next)."""
+        self.expect_next(text[:-1] if text.endswith('\n') else text)
         return self.token('rotate', stdin=text, **kw)[0]
 
     def restart(self, **kw):

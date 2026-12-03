@@ -365,6 +365,24 @@ class TempConfig(unittest.TestCase):
         self.assertEqual(h.bytes(h.rpath('config.toml')), cfg)
         self.assertEqual(validates(h)[0]['tokens'], ['RUNNER_TOKEN_OWNER_NEXT'])
 
+    def test_validate_passes_only_on_the_new_token_under_the_next_env(self):
+        """F10: the validate substitute answers PASS only when the value runner-start loaded under
+        <TOKEN_ENV>_NEXT is the token the cell pasted (compared in its memory, by sha256, never logged): a rotate of NEW
+        installs; the same rotate while the substitute expects OLD there (what a rotate that validates the live file
+        would hand it) is refused and changes nothing."""
+        h = Host(self)
+        r = h.rotate()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(h.lines('next'), ['match'])
+        h = Host(self)
+        b = snap(h)
+        h.expect_next(OLD)
+        r = h.token('rotate', stdin=NEW + '\n')[0]
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn('GitHub did not accept the new token', r.stdout)
+        unchanged(self, h, b, r)
+        self.assertEqual(h.lines('next'), ['other'] * 3)
+
     def test_a_line_that_names_a_longer_env_is_not_touched(self):
         """TOKEN_ENV RUNNER_TOKEN_X; a comment line naming RUNNER_TOKEN_XY stays as it is (a whole-line match)."""
         h = Host(self, conf={'TOKEN_ENV': 'RUNNER_TOKEN_X', 'TOKEN_FILE': 'token-x'})
