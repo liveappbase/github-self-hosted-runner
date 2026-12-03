@@ -546,9 +546,11 @@ class ValidateLimit(unittest.TestCase):
         return [int(x) for x in (h.read(h.path('logs', 'hang.pid')) or '').split()]
 
     def test_a_validate_that_hangs_is_ended_within_its_limit_and_refused(self):
-        """F8: each validate runs under `timeout -k 10 LIMIT` (RUNNER_TOKEN_VALIDATE_LIMIT, default 300 s), in its own
-        process group: one that hangs and ignores SIGTERM is killed, the rotate refuses within LIMIT + 10 s and a margin,
-        nothing changed, the validate is gone and the lock is free."""
+        """F8: each validate runs under `timeout -k 10 LIMIT` (RUNNER_TOKEN_VALIDATE_LIMIT, default 300 s): one that
+        hangs and ignores SIGTERM (here the direct child of timeout: runscaler, after runner-start's exec) is killed, the
+        rotate refuses within LIMIT + 10 s and a margin, nothing changed, the validate is gone and the lock is free.
+        On Ubuntu 26.04, timeout (uutils) signals only its direct child, not its process group, so a TERM-ignoring
+        grandchild may outlive the refusal; this cell does not cover one (runner-token's LIMITS)."""
         h = Host(self)
         b = snap(h)
         h.runner = {'hang': True, 'rc': 0, 'out': PASS_OUT['out']}
