@@ -324,13 +324,15 @@ class Skip(unittest.TestCase):
                 self.assertEqual((u['enabled'], u['active']), (enabled, active))
 
     def test_a_unit_stopped_after_the_last_unit_read_is_never_started(self):
-        """G2: a person's `stop` or `disable --now` (or a freeze) after the last unit read (its FreezerState read, the
-        2nd) and before the restart call: the restart call is `try-restart`, which never starts a stopped unit (and
-        systemd refuses a frozen one), so the unit stays as the person left it, zero starts, and the proof says NO
-        with its cause, no delete line. The control: no action there: one restart, YES."""
+        """G2: a person's `stop` or `disable --now` after the last unit read (its FreezerState read, the 2nd) and
+        before the restart call: the restart call is `try-restart`, which never starts a stopped unit, so the unit
+        stays as the person left it, zero starts, and the proof says NO with its cause, no delete line. A `freeze`
+        there: systemd thaws a frozen unit before it runs a job on it (systemctl(1), `freeze`), so try-restart thaws
+        and restarts it: one restart, the unit running, and the proof (which reads FreezerState after the restart)
+        says YES. The control: no action there: one restart, YES."""
         for act, enabled, active, cause in (('stop', True, False, 'the process did not restart'),
                                             ('disable', False, False, 'the process did not restart'),
-                                            ('freeze', True, True, 'FreezerState'),
+                                            ('freeze', True, True, None),
                                             (None, True, True, None)):
             with self.subTest(act):
                 h = rotated(self)
@@ -338,11 +340,14 @@ class Skip(unittest.TestCase):
                     h.tap(at_freezer={'2': [act]})
                 r = h.restart()
                 u = h.unit_now()
-                if act is None:
+                if cause is None:
                     self.assertEqual(r.returncode, 0, say(r))
                     self.assertIn('YES', r.stdout)
                     self.assertEqual(len(h.restarts()), 1)
                     self.assertEqual(len(h.starts()), 1)
+                    self.assertEqual((u['enabled'], u['active'], u.get('freezer', 'running')), (True, True, 'running'))
+                    if act:
+                        self.assertIn('tap freezer 2: ' + act, h.events())
                     continue
                 self.assertEqual(r.returncode, 3, say(r))
                 self.assertIn('tap freezer 2: ' + act, h.events())
