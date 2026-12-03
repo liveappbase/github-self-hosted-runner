@@ -19,10 +19,11 @@
 #   line names `<TOKEN_ENV>_NEXT` (runner-start reads that env from `<file>_next`) is validated by `runner-start
 #   validate` (each try under `timeout -k 10 RUNNER_TOKEN_VALIDATE_LIMIT`, without fd 8) and classed by validate-class:
 #   only PASS installs; API-ONLY is tried 3 times (RUNNER_TOKEN_RETRY_PAUSE apart); a refusal shows the verdict and
-#   runscaler's `  ✗ ` line only, never a line that holds the new or the live token. On PASS: `_next` synced, `ln -f live
-#   live.old`, `mv -f _next live`. The rename sets the live file's CTIME, `restart`'s AFTER (an mtime would be `_next`'s
-#   write time, before the validate): a ctime after the rename older than the clock's second read just before it
-#   refuses, with the way back. runscaler is not restarted.
+#   runscaler's `  ✗ ` line only, never a line that holds the new or the live token (and none when the filter's pattern
+#   files, `_next` and the live file without their empty lines, cannot be written whole). On PASS: `_next` synced,
+#   `ln -f live live.old`, `mv -f _next live`. The rename sets the live file's CTIME, `restart`'s AFTER (an mtime would
+#   be `_next`'s write time, before the validate): a ctime after the rename older than the clock's second read just
+#   before it refuses, with the way back. runscaler is not restarted.
 # restart: runscaler starts on the token file on disk, proven. It refuses (and offers no way back) unless runscaler's
 #   unit is enabled, active and not frozen, the live token file is a non-empty regular 0600 file of RS_USER (what
 #   runner-start starts on; a stat that fails refuses), and the unit's Environment does not set RUNNER_START_CONFIG
@@ -91,7 +92,7 @@ W= MINE=0 LIVE_Z=   # LIVE_Z: the live file's ctime, by live_ok; W: this run's t
 clean() {
   [ "$MINE" = 0 ] || rm -f -- "$NEXT"
   MINE=0
-  [ -z "$W" ] || { rm -f -- "$W/config.toml" "$W/out" "$W/shown" "$W/facts" "$W/state" "$W/hz" "$W/idle"; rmdir -- "$W"; }
+  [ -z "$W" ] || { rm -f -- "$W/config.toml" "$W/out" "$W/p-next" "$W/p-live" "$W/shown" "$W/facts" "$W/state" "$W/hz" "$W/idle"; rmdir -- "$W"; }
   W=
 }
 die() { say "REFUSE $*"; clean; exit 1; }
@@ -147,7 +148,7 @@ differs() {   # `.old` holds another token (a compare that cannot read it: not a
 }
 
 rotate() {
-  local o n try rc cls x r t z
+  local o n try rc cls x r t z pn pl
   if [ -e "$NEXT" ] || [ -L "$NEXT" ]; then
     die "$NEXT is there: a rotate was cut before it ended. \`rm $NEXT\`, then rotate again; nothing changed"
   fi
@@ -198,13 +199,17 @@ rotate() {
     sleep "$RETRY_PAUSE"
   done
   if [ "$cls" != PASS ]; then
-    # the lines that may be shown: none that holds the new token or the live one (`_next` and the live file are the
-    # fixed-string patterns, read by grep from a pipe: no token reaches a variable, the output or a trace). An empty
-    # line is no pattern (it would match every line); a pattern file that cannot be read gives the empty pattern, so
-    # then nothing is shown
-    grep -v -F -f <(grep -v '^$' -- "$NEXT" 2> /dev/null < /dev/null; [ $? -lt 2 ] || echo) -- "$W/out" 2> /dev/null < /dev/null \
-      | grep -v -F -f <(grep -v '^$' -- "$LIVE" 2> /dev/null < /dev/null; [ $? -lt 2 ] || echo) > "$W/shown" 2> /dev/null
-    x=$(grep -m 1 '^  ✗ ' "$W/shown"); r=$(grep -m 1 '^runner-start: REFUSE ' "$W/shown")
+    # the lines that may be shown: none that holds the new token or the live one. The fixed-string patterns are
+    # `_next` and the live file without their empty lines (an empty line would match every line), written first into
+    # $W by grep (no token reaches a variable, the output or a trace); a pattern write that fails (exit 2 or more)
+    # or an empty pattern file (an empty pattern list would pass every line): no validate line is shown
+    x= r=
+    grep -v '^$' -- "$NEXT" > "$W/p-next" 2> /dev/null < /dev/null; pn=$?
+    grep -v '^$' -- "$LIVE" > "$W/p-live" 2> /dev/null < /dev/null; pl=$?
+    if [ "$pn" -lt 2 ] && [ "$pl" -lt 2 ] && [ -s "$W/p-next" ] && [ -s "$W/p-live" ]; then
+      grep -v -F -f "$W/p-next" -f "$W/p-live" -- "$W/out" > "$W/shown" 2> /dev/null < /dev/null
+      x=$(grep -m 1 '^  ✗ ' "$W/shown"); r=$(grep -m 1 '^runner-start: REFUSE ' "$W/shown")
+    fi
     case $cls in
       API-ONLY) say "REFUSE GitHub did not accept the new token, or did not answer: nothing changed (validate tried $try times)" ;;
       TIMEOUT) say "REFUSE validate did not end within $VALIDATE_LIMIT s (RUNNER_TOKEN_VALIDATE_LIMIT; it was stopped): the token was not proven: nothing changed"; x= ;;
