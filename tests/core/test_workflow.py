@@ -361,6 +361,15 @@ class Workflow(unittest.TestCase):
         self.assertTrue([w for w in split(parts + parts[:1]) if ' and ' in w])
         self.assertIn('the part nothing*.py runs no module', split(parts + ['nothing*.py']))
 
+    def test_the_token_modules_have_a_part_of_their_own(self):
+        """linux-docker/bin/runner-token's cells (test_token_*.py) run in their own part and nothing else does: the
+        test_t* part was already at its 10 min."""
+        token = modules('test_token_*.py')
+        self.assertTrue(token, 'no module test_token_*.py')
+        self.assertTrue(all(m.startswith('tests.hetzner.test_token_') for m in token), token)
+        own = [p for p in hetzner_matrix('part') if modules(p) == token]
+        self.assertEqual(own, ['test_token_*.py'], 'no part runs exactly the modules test_token_*.py')
+
     def test_every_jq_row_waits_for_the_hetzner_job_and_fails_unless_all_of_it_passed(self):
         """The CI's own view: each jq row passes only when every hetzner leg did (a tag's release-check reads every
         check run of the commit as well: tests/release/test_jq_matrix.py). It runs its own tests even when one did not
