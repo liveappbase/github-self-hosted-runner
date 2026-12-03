@@ -33,8 +33,9 @@
 #   excused), for 60 min of reads (RUNNER_TOKEN_QUIET_PAUSE apart); not quiet: REFUSE, and when every reason of the last
 #   verdict is a readiness one (a set not listed or not ready, also joined from the two reads), the hand restart.
 #   Between the quiet pair's last read and the restart only this is read again: the token file, and the unit (enabled,
-#   active, FreezerState, and SKIP from its start time); `systemctl --user restart runscaler` keeps fd 8, so a long
-#   drain keeps the lock. THE PROOF: the RUNS RULE with AFTER = the live file's ctime AND `pool-ready` READY (up to 40
+#   active, FreezerState, and SKIP from its start time). The restart is `systemctl --user try-restart runscaler`, which
+#   never starts a unit that is not running (a stop or `disable --now` after that read: no start, the proof says NO);
+#   it keeps fd 8, so a long drain keeps the lock. THE PROOF: the RUNS RULE with AFTER = the live file's ctime AND `pool-ready` READY (up to 40
 #   reads, RUNNER_TOKEN_READY_PAUSE apart), all of one process (its PID and start read before the READY reads and again
 #   after the runs rule). YES with a `.old` of other bytes: THE DELETE LINE (the old token may be deleted on
 #   GitHub, then `rm .old`); NO: its cause, then the way back with its condition (only while the old token still exists).
@@ -353,7 +354,9 @@ restart() {
     proof
   fi
   say "restarting runscaler (a drain: it ends when no job runs, at most 70 min)"
-  systemctl --user restart runscaler 9>&- < /dev/null || say "systemctl --user restart runscaler failed (exit $?): the proof says what runs"
+  # try-restart: never starts a unit that is not running, so a stop or `disable --now` after the last unit read wins
+  systemctl --user try-restart runscaler 9>&- < /dev/null \
+    || say "systemctl --user try-restart runscaler failed (exit $?): the proof says what runs"
   proof
 }
 
