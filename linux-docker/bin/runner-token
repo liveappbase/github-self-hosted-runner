@@ -46,7 +46,10 @@
 #   a writer of ~/.config/runner other than RS_USER's own tools, and an EnvironmentFile= of the unit, are not checked;
 #   the validate's timeout signals runner-start, its direct child, and on Ubuntu 26.04 (uutils timeout) not its process
 #   group, so a TERM-ignoring grandchild of a hung validate (a command runner-start runs before it execs runscaler) may
-#   outlive the refusal: it has no fd 8 and no token, and its output goes to the temp folder.
+#   outlive the refusal: it has no fd 8 and no token, and its output goes to the temp folder; between restart's last
+#   unit read and its `try-restart` call (a check, then an act), a person's `freeze` is thawed by systemd and the unit
+#   restarted, a `disable` without `--now` leaves a disabled unit that is restarted (it was running anyway), and a stop
+#   that completed there wins (try-restart starts no unit that is not running).
 # Exit: 0 done (rotate: installed; restart: the proof says YES); 1 REFUSE; 2 usage; 3 restart's proof says NO; 4 the
 #   lock is held; 5 a config change waits for its restart.
 # Env: RUNNER_TOKEN_RETRY_PAUSE (s, default 20), RUNNER_TOKEN_QUIET_PAUSE (s, default 60), RUNNER_TOKEN_READY_PAUSE (s,
