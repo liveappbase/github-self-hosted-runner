@@ -519,6 +519,62 @@ class LeakInRefusal(unittest.TestCase):
                 for t in (NEW, OLD):
                     self.assertEqual(seen.count(t), 0, t)
 
+    def test_a_pattern_read_that_dies_or_fails_shows_no_validate_line(self):
+        """H3: the filter's two pattern files (`_next` and the live file, their empty lines dropped) are written first;
+        a pattern read that dies, fails or gives nothing shows no validate line (the verdict only): an empty pattern
+        stream would pass every line. Each row, under `bash -x`, a `grep` that acts on its `-v ^$ -- FILE` read only:
+        it dies with no output (and so does a subshell of runner-token that ran it), it writes part of a pattern and
+        fails (exit 2), or it ends 1 with no output; the `  ✗ ` line holds that file's token: the refusal is shown,
+        the `  ✗ ` line is not, neither token is in any output, trace or log, the live file and `.old` are as they
+        were, no `_next`. The control: the same grep for a file no read names: the `  ✗ ` line with no token is shown,
+        the line that holds OLD is not."""
+        live_line = API.replace('401', OLD + ' 401') + 'Error: validation failed\n'
+        for why, which, how, out, shown in (
+                ('the live pattern read dies', 'live', 'dies', live_line, False),
+                ('the _next pattern read dies', 'next', 'dies', API.replace('401', NEW + ' 401'), False),
+                ('the live pattern read fails after a part', 'live', 'partial', live_line, False),
+                ('the live pattern read gives nothing', 'live', 'none', live_line, False),
+                ('control: no pattern read fails', 'none', 'dies', API + 'Error: the token %s was refused\n' % OLD,
+                 True)):
+            with self.subTest(why):
+                h = Host(self)
+                f = {'live': h.live, 'next': h.next, 'none': h.live + '.nothing'}[which]
+                stub = GREP_PATTERN_READ.replace('@FILE@', repr(f)).replace('@HOW@', repr(how))
+                h.write(h.path('stubs', 'grep'), stub, 0o755)
+                b = snap(h)
+                h.runner = {'rc': 1, 'out': out}
+                r = h.rotate(x=True)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn('GitHub did not accept the new token', r.stdout)
+                self.assertIn('+ ', r.stderr, 'the trace ran')
+                unchanged(self, h, b, r)
+                (self.assertIn if shown else self.assertNotIn)('  ✗ scaleset[0]', r.stdout)
+                seen = r.stdout + r.stderr
+                for d, _, names in os.walk(h.path('logs')):
+                    for n in names:
+                        with open(os.path.join(d, n), errors='replace') as fh:
+                            seen += fh.read()
+                for t in (NEW, OLD):
+                    self.assertEqual(seen.count(t), 0, t)
+
+
+GREP_PATTERN_READ = r'''#!/usr/bin/python3 -I
+# grep, for H3's cell: on `grep -v ^$ -- FILE` (the filter's pattern read of FILE) it acts by HOW; else the real grep
+import os, signal, sys
+a = sys.argv[1:]
+if a == ['-v', '^$', '--', @FILE@]:
+    how = @HOW@
+    if how == 'dies':      # no output; a subshell of runner-token that ran it (not runner-token itself) dies with it
+        if os.getppid() != os.getsid(0):
+            os.kill(os.getppid(), signal.SIGKILL)
+        sys.exit(137)
+    if how == 'partial':   # part of a pattern, then a read error
+        sys.stdout.write('partial\n')
+        sys.exit(2)
+    sys.exit(1)            # `none`: no line selected, no output
+os.execv('/usr/bin/grep', ['grep'] + a)
+'''
+
 
 def lock_free(h):
     """pool-image.lock can be taken now (a new open, flock -n): no process holds it."""
