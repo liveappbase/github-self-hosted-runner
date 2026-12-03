@@ -242,6 +242,24 @@ class Leftovers(unittest.TestCase):
         self.assertEqual(snap(h), b)
         self.assertEqual(validates(h), [])
 
+    def test_a_write_that_fails_midway_leaves_no_next_file(self):
+        """F7: `_next` is this run's from its creation: a write that fails after some bytes (here head writes 5, then
+        exits 1) refuses and removes it, so the next rotate is not blocked. (A `_next` that was there before the run, or
+        was made by another process before the write, is never removed: the two cells above.)"""
+        h = Host(self)
+        b = snap(h)
+        h.write(h.path('stubs', 'head'), '#!/bin/bash\nif [ "$*" = "-c 257" ]; then /usr/bin/head -c 5; exit 1; fi\n'
+                'exec /usr/bin/head "$@"\n', 0o755)
+        r = h.rotate()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn('cannot write %s' % h.next, r.stdout)
+        unchanged(self, h, b, r)
+        self.assertEqual(validates(h), [])
+        os.remove(h.path('stubs', 'head'))       # the control: the next rotate installs
+        r = h.rotate()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(h.bytes(h.live), NEW.encode())
+
     def test_an_old_file_of_the_live_token_names_rm_old_and_no_way_back(self):
         """`.old` the same inode as the live file (a cut between `ln` and `mv`), or the same bytes: "nothing to go back
         to: rm .old"; no way back is offered (`mv -f .old live` fails on one inode: measured)."""
@@ -449,7 +467,8 @@ class LeakInRefusal(unittest.TestCase):
 
 
 # THE KILLS: (command, when, Nth call, text in its arguments, after the PASS?) -> each step of rotate
-KILLS = [('head', 'after', 1, '257', False), ('truncate', 'after', 1, '', False), ('cmp', 'after', 1, '', False),
+KILLS = [('head', 'after', 1, '257', False), ('truncate', 'after', 1, '', False),
+         ('python3', 'after', 1, '_next', False),   # same_token: the "already this token" compare
          ('sed', 'after', 1, '_NEXT', False), ('runner-start', 'before', 1, 'validate', False),
          ('runner-start', 'after', 1, 'validate', False), ('validate-class', 'after', 1, '', True),
          ('sync', 'after', 1, '', True), ('ln', 'before', 1, '', True), ('ln', 'after', 1, '', True),
