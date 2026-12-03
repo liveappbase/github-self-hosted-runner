@@ -7,6 +7,7 @@ THE TAPS (each a substitute in front of the one the pool cells already have, set
 program under test):
 - `sleep` returns at once (until Pool.fake_clock puts the fake clock's sleep there): healthz_pair's 3 s pause and every
   RUNNER_TOKEN_* pause cost no time;
+- every systemctl call is the event `systemctl ARGS` (events.log, in order with the `healthz read` events);
 - `systemctl --user show runscaler -p FreezerState` answers systemd.json's `freezer` (default `running`), logged as
   the pool stub logs a call (and its fds 8 and 9); the pool stub gets the caller's fds; tap `on_restart`: `noop` (the restart is logged and does nothing: the process did not
   restart) or `freeze` (after the restart, the unit reads frozen);
@@ -55,6 +56,9 @@ def fd_open(n):
         return True
     except OSError:
         return False
+
+
+hzlib.event('systemctl ' + ' '.join(a))   # the order of the reads, with the /healthz reads (events.log)
 
 
 def log():
