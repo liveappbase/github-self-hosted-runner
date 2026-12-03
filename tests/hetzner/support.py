@@ -1167,7 +1167,8 @@ SYSTEMCTL_STUB = r'''#!/usr/bin/python3 -I
 # unless the unit already is active; restart: both. THE JOB MERGE of the real manager: a start or restart (hzlib.act)
 # while a stop job drains cancels that stop job (its client exits 1 "Job ... canceled"), the old process drains on and
 # the new one starts once it ended; a person's stop while a start job is queued (the hooks of "systemctl:start-begin")
-# cancels the start job (its client exits 1). show: ActiveState, UnitFileState, MainPID, ActiveEnterTimestamp,
+# cancels the start job (its client exits 1). try-restart: a restart when the unit is active, else nothing (exit 0: it
+# never starts a stopped unit). show: ActiveState, UnitFileState, MainPID, ActiveEnterTimestamp,
 # as hzlib.shown gives them now. Each call also logs, one JSON line of logs/systemctl-fds.log, whether it has a file
 # descriptor 8 or 9 open (pool-image.sh's own lock, the updater lock: no systemctl call of the unattended modes may hold
 # either) (see tests/hetzner/support.py, Pool).
@@ -1230,6 +1231,11 @@ if cmd == 'show' and a[1:2] == ['runscaler']:
         hzlib.save('systemd.json', st)
         hzlib.fire('systemctl:show-after-stop-%d' % st['shows_since_stop'])
     sys.exit(0)
+if cmd == 'try-restart' and a[1:] == ['runscaler']:
+    if state != 'active':                  # systemd's try-restart: nothing for a unit that is not running
+        hzlib.event('try-restart: runscaler is %s, nothing done' % state)
+        sys.exit(0)
+    cmd = 'restart'
 if cmd in ('restart', 'stop', 'start') and a[1:] == ['runscaler']:
     if cmd in ('restart', 'start'):        # the start job queued: the hooks of "systemctl:start-begin" (a person's stop
         st['start_job'] = True             # then cancels it: the manager's job merge, this client exits 1)

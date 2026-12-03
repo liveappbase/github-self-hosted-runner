@@ -124,7 +124,7 @@ Change the token before it expires. `~/build/bin/runner-token`, as RS_USER, does
    read -rs "t?GitHub token: " && print -rn -- "$t" | ssh <RS_USER>@<host> '~/build/bin/runner-token rotate'; rc=$?; unset t; print "exit $rc"; (exit $rc)
    ```
    It writes the token to `<TOKEN_FILE>_next`, runs `runner-start validate` on a copy of config.toml that names that file, and only on PASS keeps the live file as `<TOKEN_FILE>.old` and renames the new one over `<TOKEN_FILE>`. It must end with `NEW TOKEN WRITTEN AND VALID` and `exit 0`. A refusal changes nothing and names its fix. It restarts nothing.
-3. **restart (RS_USER), at a quiet time.** It waits up to 60 minutes for the pool to be quiet (the updater's own idle rule), restarts runscaler (a drain: it ends when no job runs, at most 70 minutes), and then proves that runscaler runs the token on disk: the process started after the token file changed, and both sets are READY (it waits up to 10 minutes for that). If runscaler already started after the change, it restarts nothing and gives only the proof:
+3. **restart (RS_USER), at a quiet time.** It waits up to 60 minutes for the pool to be quiet (the updater's own idle rule), restarts runscaler (`systemctl --user try-restart runscaler`, a drain: it ends when no job runs, at most 70 minutes; it never starts a stopped unit), and then proves that runscaler runs the token on disk: the process started after the token file changed, and both sets are READY (it waits up to 10 minutes for that). If runscaler already started after the change, it restarts nothing and gives only the proof:
    ```
    ssh -o ServerAliveInterval=60 <RS_USER>@<host> '~/build/bin/runner-token restart'
    ```
@@ -135,7 +135,7 @@ Change the token before it expires. `~/build/bin/runner-token`, as RS_USER, does
 
 What `restart` ends with:
 - `YES` (exit 0): runscaler runs the token on disk.
-- `NO` (exit 3): it names why, for example: the process did not restart, or the sets were not READY within 10 minutes (the new token may be refused by GitHub, or GitHub is slow). With a `.old` of another token, it also prints the way back (below).
+- `NO` (exit 3): it names why, for example: the process did not restart (also when the unit was stopped or disabled just before the restart: it stays so), or the sets were not READY within 10 minutes (the new token may be refused by GitHub, or GitHub is slow). With a `.old` of another token, it also prints the way back (below).
 - `REFUSE` (exit 1): the unit is not enabled, not active or frozen, also when that changed during the wait (each with its fix); the token file is not a non-empty `0600` file of RS_USER; the unit sets `RUNNER_START_CONFIG`; the pool was not quiet within 60 minutes; or the host clock is behind the token file's change time. Nothing was restarted.
 - exit 4: an image change or an install holds the lock: try later. `rotate` too.
 - exit 5: config.toml is newer than the running runscaler, so a config change waits for its restart. The line says what to check first (`~/bin/runner-updater status`), then how to restart by hand at a quiet time.
