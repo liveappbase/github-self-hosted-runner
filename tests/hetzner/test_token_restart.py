@@ -98,6 +98,26 @@ class Refusals(unittest.TestCase):
                 if 'removed' not in why:              # refused at the start: before the first /healthz read
                     self.assertEqual(json_tap(h).get('hz_reads', 0), 0, 'it read /healthz before it refused')
 
+    def test_a_unit_that_sets_runner_start_config_refuses(self):
+        """F14: runner-start honours RUNNER_START_CONFIG, so a unit whose Environment names it may start runscaler on
+        another config (and another token file) than the one this proves: refused before any /healthz read, no
+        restart. The control: the unit's own Environment (TZ=UTC) and another variable are no refusal."""
+        for env, refused in (('TZ=UTC RUNNER_START_CONFIG=/home/root/.config/runner/other.toml', True),
+                             ('RUNNER_START_CONFIG=/home/root/.config/runner/config.toml', True),
+                             ('TZ=UTC', False), ('TZ=UTC LANG=C.UTF-8', False)):
+            with self.subTest(env):
+                h = rotated(self)
+                h.set_unit(environment=env)
+                r = h.restart()
+                if refused:
+                    self.assertEqual(r.returncode, 1, say(r))
+                    self.assertIn('RUNNER_START_CONFIG', r.stdout)
+                    self.assertEqual(h.restarts(), [])
+                    self.assertEqual(json_tap(h).get('hz_reads', 0), 0, 'it read /healthz before it refused')
+                else:
+                    self.assertEqual(r.returncode, 0, say(r))
+                    self.assertEqual(len(h.restarts()), 1)
+
     def test_a_config_installed_after_the_start_refuses_with_exit_5_and_a_next_step_that_runs(self):
         h = rotated(self)
         m = int(os.stat(h.rpath('config.toml')).st_mtime)

@@ -8,6 +8,8 @@ program under test):
 - `sleep` returns at once (until Pool.fake_clock puts the fake clock's sleep there): healthz_pair's 3 s pause and every
   RUNNER_TOKEN_* pause cost no time;
 - every systemctl call is the event `systemctl ARGS` (events.log, in order with the `healthz read` events);
+- `systemctl --user show runscaler -p Environment` answers systemd.json's `environment` (default `TZ=UTC`, the unit's
+  own line);
 - `systemctl --user show runscaler -p FreezerState` answers systemd.json's `freezer` (default `running`), logged as
   the pool stub logs a call (and its fds 8 and 9); the pool stub gets the caller's fds; tap `on_restart`: `noop` (the restart is logged and does nothing: the process did not
   restart) or `freeze` (after the restart, the unit reads frozen);
@@ -75,6 +77,11 @@ if a[:3] == ['--user', 'show', 'runscaler'] and 'FreezerState' in a:
     log()
     v = hzlib.load('systemd.json').get('freezer', 'running')
     print(v if '--value' in a else 'FreezerState=' + v)
+    sys.exit(0)
+if a[:3] == ['--user', 'show', 'runscaler'] and 'Environment' in a:
+    log()
+    v = hzlib.load('systemd.json').get('environment', 'TZ=UTC')   # config/runscaler.service's Environment= line
+    print(v if '--value' in a else 'Environment=' + v)
     sys.exit(0)
 if a[:3] == ['--user', 'restart', 'runscaler'] and tap.get('on_restart') == 'noop':
     log()
