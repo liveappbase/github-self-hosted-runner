@@ -204,15 +204,16 @@ after() { stat -c %Z -- "$LIVE"; }   # AFTER: the live file's ctime (the rename'
 skip() { runs "$(after)" - $SETS; }   # THE RUNS RULE alone: the process started after the token file's change
 
 quiet() {   # 0: core/idle.jq says idle on a pair of reads; 1: not within 60 min of reads (IDLE_WHY)
-  local end
+  local end now
   jq -n -c '{format: 1, sets: $ARGS.positional}' --args $SETS > "$W/facts" 2> /dev/null < /dev/null || { IDLE_WHY="cannot write $W/facts"; return 1; }
   : > "$W/state"   # the empty state: no set is excused from readiness
   end=$(( $(date +%s) + 3600 ))
   while :; do
     : > "$W/hz"
+    now=$(date +%s)   # read before the pair: after its last read only the verdict is computed
     healthz_pair "$W/hz"
     if jq -n -L "$CORE/lib" -f "$CORE/idle.jq" --slurpfile state "$W/state" --slurpfile facts "$W/facts" \
-         --slurpfile healthz "$W/hz" --arg now "$(date +%s)" > "$W/idle" 2> /dev/null < /dev/null; then
+         --slurpfile healthz "$W/hz" --arg now "$now" > "$W/idle" 2> /dev/null < /dev/null; then
       [ "$(jq -r '.verdict' "$W/idle" 2> /dev/null)" != idle ] || return 0
       IDLE_WHY=$(jq -r '.reason' "$W/idle" 2> /dev/null)
     else
@@ -280,6 +281,13 @@ restart() {
     say "runscaler (pid ${RUNS_PROC% *}) started after the token file's change: no restart"
     proof
   fi
+  # the clock past the token file's change second, BEFORE the quiet pair: from the pair's last read to the restart
+  # only the unit is read again (a wait there is time in which a job may start)
+  c=$(after); d=$(( $(date +%s) + 5 ))
+  while [ "$(date +%s)" -le "$c" ]; do   # a start in the change's own second reads as before it (runs: -gt)
+    [ "$(date +%s)" -lt "$d" ] || die "the clock is behind the token file's change time ($c): check the host clock; nothing done"
+    sleep 0.2
+  done
   if ! quiet; then
     say "REFUSE not quiet within 60 min of reads (the last: $IDLE_WHY): nothing done"
     if jq -e --arg sets "$SETS" '.verdict == "not-idle" and (.lines | length) > 0
@@ -290,16 +298,12 @@ restart() {
     clean
     exit 1
   fi
-  if skip; then
-    say "runscaler (pid ${RUNS_PROC% *}) started after the token file's change: no restart"
+  c=$(after)
+  unit_ok   # read again right before the restart: a person may have disabled, stopped or frozen it meanwhile
+  if [[ $UNIT_START =~ ^[0-9]+$ ]] && [ "$UNIT_START" -gt "$c" ]; then   # SKIP again, from that same read
+    say "runscaler (pid $UNIT_PID) started after the token file's change: no restart"
     proof
   fi
-  c=$(after); d=$(( $(date +%s) + 5 ))
-  while [ "$(date +%s)" -le "$c" ]; do   # a start in the change's own second reads as before it (runs: -gt)
-    [ "$(date +%s)" -lt "$d" ] || die "the clock is behind the token file's change time ($c): check the host clock; nothing done"
-    sleep 0.2
-  done
-  unit_ok   # read again right before the restart: a person may have disabled, stopped or frozen it meanwhile
   say "restarting runscaler (a drain: it ends when no job runs, at most 70 min)"
   systemctl --user restart runscaler 9>&- < /dev/null || say "systemctl --user restart runscaler failed (exit $?): the proof says what runs"
   proof

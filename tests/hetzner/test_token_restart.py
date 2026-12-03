@@ -199,6 +199,24 @@ class Skip(unittest.TestCase):
         self.assertEqual(h.restarts(), [])
         self.assertIn('tap read 2: freeze', h.events())
 
+    def test_only_the_unit_read_comes_between_the_last_quiet_read_and_the_restart(self):
+        """F4: the clock wait comes before the quiet pair, so between the pair's second /healthz read and the restart
+        there is the unit's read again (F2: unit_read, FreezerState) and nothing else: no clock wait, no other read
+        of systemd or /healthz (each would be time in which a job may start)."""
+        for fake in (False, True):
+            with self.subTest(fake_clock=fake):
+                h = rotated(self, fake=fake)
+                r = h.restart(env=SLOW if fake else None)
+                self.assertEqual(r.returncode, 0, say(r))
+                ev = h.events()
+                i = ev.index('systemctl --user restart runscaler')
+                last = max(n for n in range(i) if ev[n] == 'healthz read')
+                prev = max(n for n in range(last) if ev[n] == 'healthz read')
+                self.assertIn(ev[prev + 1:last], ([], ['sleep 3']), 'the pair (healthz_pair: 3 s apart): %r' % ev[:i + 1])
+                self.assertEqual(ev[last + 1:i], [
+                    'systemctl --user show runscaler -p ActiveState -p UnitFileState -p MainPID -p ActiveEnterTimestamp '
+                    '--timestamp=unix', 'systemctl --user show runscaler -p FreezerState'], ev[:i + 1])
+
     def test_a_unit_disabled_or_stopped_at_the_last_quiet_read_is_not_restarted(self):
         """F2: the unit is read again right before the restart (enabled, active, not frozen), as pool-image.sh does
         before its start: a person's `disable --now`, `disable` or `stop` just after the quiet pair's last read gets
