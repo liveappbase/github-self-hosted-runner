@@ -67,6 +67,7 @@ RETRY_PAUSE=${RUNNER_TOKEN_RETRY_PAUSE:-20} QUIET_PAUSE=${RUNNER_TOKEN_QUIET_PAU
 unset RUNNER_TOKEN_RETRY_PAUSE RUNNER_TOKEN_QUIET_PAUSE RUNNER_TOKEN_READY_PAUSE   # read: no child gets them
 usage() { echo "usage: runner-token rotate|restart (rotate: the new token on stdin; linux-docker/README.md, \"Token rotation\")"; exit 2; }
 for v in "$RETRY_PAUSE" "$QUIET_PAUSE" "$READY_PAUSE"; do [[ $v =~ ^[0-9]{1,4}$ ]] || usage; done
+RETRY_PAUSE=$((10#$RETRY_PAUSE)) QUIET_PAUSE=$((10#$QUIET_PAUSE)) READY_PAUSE=$((10#$READY_PAUSE))   # decimal: 0008 is 8
 [ $# -eq 1 ] || usage
 case $1 in rotate|restart) MODE=$1 ;; *) usage ;; esac
 say() { printf 'runner-token: %s\n' "$*"; }
