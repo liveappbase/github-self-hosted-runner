@@ -497,6 +497,28 @@ class DeleteLine(unittest.TestCase):
                     self.assertNotIn(DELETE, r.stdout)
                     self.assertNotIn(WAY_BACK, r.stdout)
 
+    def test_a_compare_that_fails_before_it_compares_prints_no_delete_line(self):
+        """G1: a python3 that exits 1 before it compares (Python's exit for an uncaught exception) is not "another
+        token": `.old` = the live token gets no delete line on YES and no way back on NO. The control: the real compare
+        and a `.old` of another token prints the delete line on YES and the way back on NO."""
+        for fails in (True, False):
+            for ready in (True, False):
+                with self.subTest(compare_fails=fails, ready=ready):
+                    h = rotated(self)
+                    if fails:
+                        os.remove(h.old)
+                        h.write(h.old, NEW, 0o600)
+                        h.compare_fails()
+                    if not ready:
+                        h.tap(ready=False)
+                    r = h.restart()
+                    self.assertEqual(r.returncode, 0 if ready else 3, say(r))
+                    self.assertIn('YES' if ready else 'NO: ', r.stdout)
+                    if ready:
+                        (self.assertNotIn if fails else self.assertIn)(DELETE, r.stdout)
+                    else:
+                        (self.assertNotIn if fails else self.assertIn)(WAY_BACK, r.stdout)
+
     def test_yes_after_the_way_back_prints_no_delete_line(self):
         h = rotated(self)
         r = h.restart()
