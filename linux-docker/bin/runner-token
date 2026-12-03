@@ -143,9 +143,14 @@ rotate() {
     [ "$rc" = 1 ] || die "$OLD or $LIVE cannot be read: check them; nothing changed"
     die "a rotate is not finished: $OLD holds the token before it. If the old token still exists on GitHub: run \`$ME restart\`. If you already deleted the old token on GitHub: \`rm $OLD\`. Nothing changed"
   fi
-  # the token: stdin into _next, never over a file (noclobber: O_EXCL), never through a shell variable
-  ( set -C; exec head -c 257 > "$NEXT" ) || die "cannot write $NEXT: nothing changed"
+  # the token: stdin into _next, never over a file (noclobber: O_EXCL), never through a shell variable. `_next` is this
+  # run's (MINE) from its creation on, so a write that fails midway leaves none; one made before the open stays
+  set -C
+  if ! { exec 7> "$NEXT"; } 2> /dev/null; then set +C; die "cannot write $NEXT: nothing changed"; fi
+  set +C
   MINE=1
+  head -c 257 >&7 || { exec 7>&-; die "cannot write $NEXT: nothing changed"; }
+  exec 7>&-
   [ "$(tail -c 1 -- "$NEXT" | wc -l)" = 0 ] || truncate -s -1 -- "$NEXT" || die "cannot strip the newline of $NEXT: nothing changed"
   n=$(stat -c %s -- "$NEXT")
   if [ "$n" -lt 20 ] || [ "$n" -gt 255 ] || [ "$(tr -d 'A-Za-z0-9_' < "$NEXT" | wc -c)" != 0 ]; then
