@@ -246,7 +246,7 @@ no() {   # THE PROOF says NO: its cause, then the way back with its condition (o
 }
 
 proof() {   # THE PROOF: the RUNS RULE with AFTER = the live file's ctime, and pool-ready READY
-  local a p fz n ready=0
+  local a p q fz n ready=0
   a=$(after) || no "the token file's change time cannot be read (stat $LIVE)"
   fz=$(freezer)
   [ "$fz" = running ] || no "runscaler's unit is $fz (FreezerState), not running"
@@ -260,6 +260,8 @@ proof() {   # THE PROOF: the RUNS RULE with AFTER = the live file's ctime, and p
   done
   [ "$ready" = 1 ] || no "not READY within $(( (40 * READY_PAUSE + 59) / 60 )) min (40 reads of pool-ready): the new token may be refused by GitHub, or GitHub is slow"
   runs "$a" - $SETS || no "$RUNS_WHY"
+  q=$(proc_now)   # ONE process throughout the proof: the one read before the READY reads, again after the runs rule
+  [ "$q" = "$p" ] || no "runscaler changed after it was READY (pid and start $p before the READY reads, $q after the runs rule): READY was not this process's"
   say "YES: runscaler runs the token file now on disk (pid ${RUNS_PROC% *}, started at ${RUNS_PROC#* }, after the file's change at $a; READY)"
   if differs; then
     say "this host now runs the new token: you may delete the old token on GitHub (if no other host uses it); then \`rm $OLD\`"

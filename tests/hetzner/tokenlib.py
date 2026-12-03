@@ -15,6 +15,8 @@ program under test):
   unit reads frozen), `rm:PATH` (PATH removed), or hzlib's actions: `restart` (an independent restart of runscaler:
   its start is the clock now), `disable`, `disable-only`, `stop`, ...;
 - ~/bin/pool-ready: tap `ready` false (NOT READY on every call) or `ready_from` N (NOT READY before the Nth call);
+  tap `after_ready` [ACTION...] acts once right after the first READY answer: `not-ready` (/healthz lists every set,
+  none ready) or hzlib's (`restart`: a new process, its start the clock now);
 - ~/bin/runner (runscaler): each `validate --config FILE` copies FILE to logs/validated-N.toml; tap `age_next` sets the
   mtime of the token file's `_next` back 10 s (a start can then fall between its write and the rename);
 - ~/bin/validate-class: tap `class` {rc, out} answers instead of the real one;
@@ -114,7 +116,7 @@ sys.exit(r.returncode)
 
 READY_TAP = r'''#!/usr/bin/python3 -I
 # ~/bin/pool-ready, the token cells' tap (tests/hetzner/tokenlib.py)
-import json, os, sys
+import json, os, subprocess, sys
 SB = @SB@
 sys.path.insert(0, SB + '/stubs')
 import hzlib
@@ -124,7 +126,21 @@ hzlib.save('tap.json', tap)
 if tap.get('ready') is False or tap['ready_calls'] < tap.get('ready_from', 0):
     print('NOT READY')
     sys.exit(1)
-os.execv('/bin/bash', ['bash', os.path.join(os.environ['HOME'], 'bin', '@NAME@.real')] + sys.argv[1:])
+r = subprocess.run(['/bin/bash', os.path.join(os.environ['HOME'], 'bin', '@NAME@.real')] + sys.argv[1:])
+tap = hzlib.load('tap.json', {})
+if r.returncode == 0 and tap.get('after_ready'):   # once, right after the first READY answer
+    acts = tap.pop('after_ready')
+    hzlib.save('tap.json', tap)
+    for act in acts:
+        hzlib.event('tap after ready: ' + act)
+        if act == 'not-ready':             # /healthz lists every set from now on, none of them ready
+            c = hzlib.load('curl.json')
+            for s in c['healthz']['scale_sets']:
+                s['ready'] = False
+            hzlib.save('curl.json', c)
+        else:
+            hzlib.act(act)
+sys.exit(r.returncode)
 '''
 
 RUNNER_TAP = r'''#!/usr/bin/python3 -I

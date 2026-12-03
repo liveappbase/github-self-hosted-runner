@@ -319,6 +319,24 @@ class Proof(unittest.TestCase):
         self.assertEqual(r.returncode, 0, say(r))
         self.assertIn(DELETE, r.stdout)
 
+    def test_a_process_replaced_right_after_ready_is_no(self):
+        """F3: one process throughout the proof: runscaler's "PID START" read before the READY wait must be the one
+        the runs rule reads after it. A replacement right after READY (a crash-restart: it lists both sets, none
+        ready) is NO, with no delete line. The control: the same run with no replacement is YES."""
+        h = rotated(self)
+        h.tap(after_ready=['restart', 'not-ready'])
+        r = h.restart()
+        self.assertEqual(r.returncode, 3, say(r))
+        self.assertIn('tap after ready: restart', h.events())
+        self.assertIn('NO: ', r.stdout)
+        self.assertNotIn(DELETE, r.stdout)
+        self.assertEqual(len(h.restarts()), 1)
+        h = rotated(self)
+        h.tap(after_ready=['not-ready'])
+        r = h.restart()
+        self.assertEqual(r.returncode, 0, say(r))
+        self.assertIn(DELETE, r.stdout)
+
     def test_a_start_between_next_s_write_and_the_rename_is_restarted_before_any_delete_line(self):
         """r4 N-1: the validate makes `_next`'s mtime 10 s older; a runscaler start after that mtime and at or before
         the rename (it read the OLD token) must not count: one restart, and the delete line only after it. Second
