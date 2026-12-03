@@ -1,0 +1,458 @@
+"""linux-docker/bin/runner-token's COMMON START and `rotate` (the token-rotation plan, rev 5: "The change" and "TDD").
+
+- THE COMMON START, both verbs, in this order: pool-image.sh's lock (pool-image.lock, fd 8, flock -n; held: exit 4,
+  nothing read) and its pid written into it; a window journal refuses; runner-facts.sh sourced and the jq checked
+  (tested_jq: "jq <version> is not tested"); THE NAMES: config.toml's token env and [[scaleset]] names must be
+  host.conf's TOKEN_ENV, TOKEN_FILE (runner-start's own rule) and MAIN_SET/SMALL_SET, and the live token file must be
+  there.
+- `rotate` reads the token from stdin only (never argv, env or a shell variable: the leak cell runs it under `bash -x`)
+  into `<file>_next` (O_EXCL, 0600), strips at most one trailing newline, and refuses unless it is 20-255 of
+  [A-Za-z0-9_] or is not the live token already. A refusal leaves the live file's inode and ctime as they were and no
+  `_next`. A `_next` already there, a live file not RS_USER's and a `.old` already there (each state with its own exit,
+  none with the way back) refuse first.
+- It VALIDATES BEFORE ANY SWAP: a temp copy of config.toml whose every `token = "env:<TOKEN_ENV>"` line (whole line)
+  names `<TOKEN_ENV>_NEXT` (runner-start reads that env from `<file>_next`), `runner-start validate` with it, the class
+  by `validate-class`: only PASS installs; API-ONLY is tried 3 times; a refusal shows the verdict and runscaler's
+  `  ✗ ` line only. On PASS: `ln -f live live.old`, `mv -f _next live` (the rename sets the ctime `restart` reads),
+  and the ctime after it must not be before the clock read before it, else it refuses with the way back.
+- SIGKILL at each step leaves the live file the old token or the validated new one, never absent, never unvalidated;
+  the cell then follows each printed fix until a rotate installs.
+Every cell runs the real scripts (support.Pool's production run, tests/hetzner/tokenlib.py's taps) in a throwaway
+container, as RS_USER. Named for its CI part, test_token_*.py (.github/workflows/release-check.yml).
+"""
+import json
+import os
+import re
+import unittest
+
+from tests.hetzner.support import REPO, needs_container
+from tests.hetzner.tokenlib import Host, NEW, OLD, WAY_BACK, mode
+
+API = '  ✗ scaleset[0] "linux-ci-main" GitHub API: failed to create new actions service request: 401 Unauthorized\n'
+HINT = '    Check that your token has the correct scopes (admin:org or repo)\n'
+API_OUT = {'rc': 1, 'out': API + HINT + 'Error: validation failed\n'}
+PASS_OUT = {'rc': 0, 'out': '  ✓ scaleset[0] "linux-ci-main"\n  ✓ Docker connectivity\n\nAll checks passed.\n'}
+CONFIG_OUT = {'rc': 1, 'out': '  ✗ config: unknown key "runner-imag" in [[scaleset]]\nError: validation failed\n'}
+
+
+def validates(h):
+    """The validate calls runscaler got (the pool substitute's log)."""
+    return [c for c in h.calls('runner') if c['argv'][:1] == ['validate']]
+
+
+def unchanged(test, h, before, r):
+    """A refusal: the live file's bytes, inode and ctime as BEFORE, no `_next` and no `.old`."""
+    test.assertEqual((h.bytes(h.live), h.stamp()), before, r.stdout + r.stderr)
+    test.assertFalse(os.path.lexists(h.next), r.stdout)
+    test.assertFalse(os.path.lexists(h.old), r.stdout)
+
+
+def snap(h):
+    return (h.bytes(h.live), h.stamp())
+
+
+@needs_container
+class CommonStart(unittest.TestCase):
+    def test_a_held_lock_refuses_with_exit_4_and_reads_nothing(self):
+        """The lock pool-image.sh and an install take, held: exit 4 "try later", stdin not read, no file written, no
+        systemd or /healthz read, for both verbs. The control (the lock free): a rotate installs."""
+        h = Host(self)
+        b = snap(h)
+        release = h.hold_lock()
+        r = h.rotate()
+        self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+        self.assertIn('an image change or an install runs', r.stdout)
+        unchanged(self, h, b, r)
+        self.assertEqual(validates(h), [])
+        r = h.restart()
+        self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+        self.assertEqual((h.lines('systemctl'), h.calls('curl')), ([], []))
+        release()
+        r = h.rotate()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(h.bytes(h.live), NEW.encode())
+
+    def test_the_lock_file_holds_runner_token_s_pid_after_the_start(self):
+        h = Host(self)
+        r, pid = h.token('rotate', stdin=NEW)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(h.read(os.path.join(h.R, 'pool-image.lock')), '%d\n' % pid)
+
+    def test_an_untested_jq_refuses_and_reads_nothing(self):
+        h = Host(self)
+        b = snap(h)
+        h.jq_version('jq-1.5')
+        for verb in ('rotate', 'restart'):
+            with self.subTest(verb):
+                r = h.token(verb, stdin=NEW)[0]
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn('jq jq-1.5 is not tested', r.stdout)
+                unchanged(self, h, b, r)
+                self.assertEqual((h.lines('systemctl'), h.calls('curl'), validates(h)), ([], [], []))
+
+    def test_a_window_journal_refuses(self):
+        h = Host(self)
+        b = snap(h)
+        os.makedirs(Host.STATE, mode=0o700, exist_ok=True)
+        h.write(os.path.join(Host.STATE, 'window'), 'window 20261203120000-1\n', 0o600)
+        for verb in ('rotate', 'restart'):
+            with self.subTest(verb):
+                r = h.token(verb, stdin=NEW)[0]
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn('a window journal is there', r.stdout)
+                unchanged(self, h, b, r)
+                self.assertEqual((h.lines('systemctl'), validates(h)), ([], []))
+
+    def test_host_conf_names_that_disagree_with_config_toml_refuse(self):
+        """TOKEN_FILE, TOKEN_ENV or a set name of host.conf that config.toml does not name: refused before anything is
+        read from stdin or validated."""
+        for key, value in (('TOKEN_FILE', 'token-other'), ('TOKEN_ENV', 'RUNNER_TOKEN_OTHER'),
+                           ('MAIN_SET', 'linux-ci-other'), ('SMALL_SET', 'linux-ci-tiny')):
+            with self.subTest(key):
+                h = Host(self)
+                b = snap(h)
+                conf = h.read(h.path('host.conf'))
+                h.write(h.path('host.conf'), re.sub(r'(?m)^%s=.*$' % key, '%s=%s' % (key, value), conf), 0o644)
+                r = h.rotate()
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn('REFUSE', r.stdout)
+                self.assertIn(key, r.stdout)
+                unchanged(self, h, b, r)
+                self.assertEqual(validates(h), [])
+
+    def test_sets_that_name_two_token_envs_refuse(self):
+        h = Host(self)
+        cfg = h.config()
+        h.write(h.rpath('config.toml'), cfg.replace('token = "env:RUNNER_TOKEN_OWNER"', 'token = "env:RUNNER_TOKEN_B"', 1),
+                0o600)
+        r = h.rotate()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn('the sets do not all name one token env', r.stdout)
+
+    def test_a_live_token_file_that_is_absent_refuses(self):
+        h = Host(self)
+        os.remove(h.live)
+        for verb in ('rotate', 'restart'):
+            with self.subTest(verb):
+                r = h.token(verb, stdin=NEW)[0]
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn('no token file', r.stdout)
+                self.assertFalse(os.path.lexists(h.next))
+                self.assertFalse(os.path.lexists(h.live))
+
+    def test_another_user_than_rs_user_refuses(self):
+        h = Host(self)
+        b = snap(h)
+        conf = h.read(h.path('host.conf'))
+        h.write(h.path('host.conf'), conf.replace('\nRS_USER=root\n', '\nRS_USER=ci-rs\n'), 0o644)
+        r = h.rotate()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn('run me as ci-rs', r.stdout)
+        unchanged(self, h, b, r)
+
+    def test_a_usage_error_exits_2(self):
+        h = Host(self)
+        for args in ((), ('rotate', 'x'), ('rotat',), ('restart', '--now')):
+            with self.subTest(args):
+                r = h.token(*args)[0]
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn('usage: runner-token rotate|restart', r.stdout + r.stderr)
+
+
+@needs_container
+class Input(unittest.TestCase):
+    def test_a_token_that_is_not_20_to_255_word_bytes_refuses_and_changes_nothing(self):
+        h = Host(self)
+        b = snap(h)
+        bad = {'empty': '', 'a newline only': '\n', 'a CR inside': NEW[:15] + '\r' + NEW[15:] + '\n',
+               'a CR at its end': NEW + '\r\n', 'a space': NEW[:10] + ' ' + NEW[10:] + '\n',
+               'a dash': NEW + '-x\n', '256 bytes': 'a' * 256, '256 bytes and a newline': 'a' * 256 + '\n',
+               '10000 bytes': 'a' * 10000, 'two newlines': NEW + '\n\n', 'a newline inside': NEW + '\nx',
+               '19 bytes': 'a' * 19 + '\n', 'a NUL': NEW + '\0\n', 'UTF-8': NEW + 'é\n'}
+        for why, text in bad.items():
+            with self.subTest(why):
+                r = h.rotate(text)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn('the token on stdin is not 20 to 255 letters, digits and _', r.stdout)
+                unchanged(self, h, b, r)
+        self.assertEqual(validates(h), [])
+
+    def test_one_trailing_newline_or_none_is_accepted_and_the_file_holds_the_token_alone(self):
+        for why, text, want in (('a newline', NEW + '\n', NEW), ('none', NEW, NEW),
+                                ('255 bytes and a newline', 'b' * 255 + '\n', 'b' * 255), ('20 bytes', 'c' * 20, 'c' * 20)):
+            with self.subTest(why):
+                h = Host(self)
+                ino = h.stamp()[0]
+                r = h.rotate(text)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn('NEW TOKEN WRITTEN AND VALID', r.stdout)
+                self.assertEqual(h.bytes(h.live), want.encode())
+                self.assertEqual(mode(h.live), 0o600)
+                self.assertEqual(h.bytes(h.old), OLD.encode())
+                self.assertEqual(os.stat(h.old).st_ino, ino, 'the old inode is .old, by a link')
+                self.assertFalse(os.path.lexists(h.next))
+
+    def test_the_same_token_refuses_already_and_writes_nothing(self):
+        h = Host(self)
+        b = snap(h)
+        r = h.rotate(OLD + '\n')
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn('already this token', r.stdout)
+        unchanged(self, h, b, r)
+        self.assertEqual(validates(h), [])
+
+
+@needs_container
+class Leftovers(unittest.TestCase):
+    def test_a_next_file_refuses_naming_its_removal(self):
+        h = Host(self)
+        h.write(h.next, 'x', 0o600)
+        b = snap(h)
+        r = h.rotate()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn('`rm %s`' % h.next, r.stdout)
+        self.assertEqual(snap(h), b)
+        self.assertEqual(h.bytes(h.next), b'x')
+
+    def test_a_next_file_made_during_the_run_is_never_written_over(self):
+        """`_next` made by another process after the step-1 check (here: while rotate reads the live file's owner):
+        the write refuses (O_EXCL) and leaves that file as it is."""
+        h = Host(self)
+        h.write(h.path('stubs', 'stat'), '#!/bin/bash\nif [ "$*" = "-c %%u -- %s" ]; then printf x > %s; fi\n'
+                'exec /usr/bin/stat "$@"\n' % (h.live, h.next), 0o755)
+        b = snap(h)
+        r = h.rotate()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn('cannot write %s' % h.next, r.stdout)
+        self.assertEqual(h.bytes(h.next), b'x')
+        self.assertEqual(snap(h), b)
+        self.assertEqual(validates(h), [])
+
+    def test_an_old_file_of_the_live_token_names_rm_old_and_no_way_back(self):
+        """`.old` the same inode as the live file (a cut between `ln` and `mv`), or the same bytes: "nothing to go back
+        to: rm .old"; no way back is offered (`mv -f .old live` fails on one inode: measured)."""
+        for why in ('one inode', 'the same bytes'):
+            with self.subTest(why):
+                h = Host(self)
+                if why == 'one inode':
+                    os.link(h.live, h.old)
+                else:
+                    h.write(h.old, OLD, 0o600)
+                b = snap(h)
+                r = h.rotate()
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn('nothing to go back to: `rm %s`, then rotate again' % h.old, r.stdout)
+                self.assertNotIn(WAY_BACK, r.stdout)
+                self.assertNotIn('mv -f', r.stdout)
+                self.assertEqual(snap(h), b)
+                self.assertFalse(os.path.lexists(h.next))
+
+    def test_an_old_file_of_another_token_names_both_exits_and_no_way_back(self):
+        h = Host(self)
+        h.write(h.old, 'decoytoken_' + 'q' * 30, 0o600)
+        b = snap(h)
+        r = h.rotate()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn('a rotate is not finished', r.stdout)
+        self.assertIn('If the old token still exists on GitHub: run `~/build/bin/runner-token restart`', r.stdout)
+        self.assertIn('If you already deleted the old token on GitHub: `rm %s`' % h.old, r.stdout)
+        self.assertNotIn(WAY_BACK, r.stdout)
+        self.assertNotIn('mv -f', r.stdout)
+        self.assertEqual(snap(h), b)
+
+    def test_a_live_file_of_another_user_refuses_with_the_fix_as_root(self):
+        h = Host(self)
+        os.chown(h.live, 1234, 1234)
+        b = snap(h)
+        r = h.rotate()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn('as root: `chown root: %s`' % h.live, r.stdout)
+        self.assertEqual(snap(h), b)
+        self.assertFalse(os.path.lexists(h.next))
+        os.chown(h.live, 0, 0)                     # the control: RS_USER's own file
+        r = h.rotate()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+
+@needs_container
+class Verdict(unittest.TestCase):
+    def test_three_api_only_answers_install_nothing(self):
+        h = Host(self)
+        b = snap(h)
+        h.runner = {'seq': [API_OUT, API_OUT, API_OUT, PASS_OUT]}
+        r = h.rotate()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn('GitHub did not accept the new token, or did not answer: nothing changed', r.stdout)
+        self.assertIn(API.rstrip('\n'), r.stdout)
+        self.assertNotIn(HINT.strip(), r.stdout, 'only the verdict and the ✗ line')
+        self.assertEqual(len(validates(h)), 3)
+        unchanged(self, h, b, r)
+
+    def test_api_only_twice_then_pass_installs(self):
+        h = Host(self)
+        h.runner = {'seq': [API_OUT, API_OUT, PASS_OUT]}
+        r = h.rotate()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(len(validates(h)), 3)
+        self.assertEqual(h.bytes(h.live), NEW.encode())
+
+    def test_a_non_api_answer_says_the_token_was_not_tested(self):
+        for why in ('a config check', 'a runner-start REFUSE'):
+            with self.subTest(why):
+                h = Host(self)
+                b = snap(h)
+                if why == 'a config check':
+                    h.runner = CONFIG_OUT
+                    line = CONFIG_OUT['out'].split('\n')[0]
+                else:
+                    h.curl['registry_rc'] = 7
+                    line = 'runner-start: REFUSE the local registry does not answer'
+                r = h.rotate()
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn('the token was NOT tested: ' + line, r.stdout)
+                unchanged(self, h, b, r)
+
+    def test_unknown_and_a_classifier_that_fails_or_says_nothing_refuse(self):
+        for why, cls in (('UNKNOWN', None), ('exit 2 that prints PASS', {'rc': 2, 'out': 'PASS\n'}),
+                         ('an empty class', {'rc': 0, 'out': ''})):
+            with self.subTest(why):
+                h = Host(self)
+                b = snap(h)
+                if cls is None:
+                    h.runner = {'rc': 0, 'out': '  ✓ Docker connectivity\n'}
+                else:
+                    h.tap(**{'class': cls})
+                r = h.rotate()
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn('REFUSE', r.stdout)
+                self.assertNotIn('NEW TOKEN WRITTEN', r.stdout)
+                unchanged(self, h, b, r)
+
+    def test_a_refusal_removes_its_temp_files(self):
+        h = Host(self)
+        h.write(os.path.join(h.R, "pool-image.lock"), "", 0o600)
+        before = sorted(os.listdir(h.R)), sorted(os.listdir(h.path("tmp")))
+        h.runner = CONFIG_OUT
+        r = h.rotate()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual((sorted(os.listdir(h.R)), sorted(os.listdir(h.path('tmp')))), before)
+
+
+@needs_container
+class TempConfig(unittest.TestCase):
+    def test_every_set_s_token_line_names_the_next_env_and_config_toml_stays(self):
+        h = Host(self)
+        cfg = h.bytes(h.rpath('config.toml'))
+        r = h.rotate()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        v = h.read(h.path('logs', 'validated-1.toml'))
+        self.assertEqual(re.findall(r'(?m)^token = .*$', v), ['token = "env:RUNNER_TOKEN_OWNER_NEXT"'] * 2)
+        self.assertEqual(v.replace('RUNNER_TOKEN_OWNER_NEXT', 'RUNNER_TOKEN_OWNER').encode(), cfg)
+        self.assertEqual(h.bytes(h.rpath('config.toml')), cfg)
+        self.assertEqual(validates(h)[0]['tokens'], ['RUNNER_TOKEN_OWNER_NEXT'])
+
+    def test_a_line_that_names_a_longer_env_is_not_touched(self):
+        """TOKEN_ENV RUNNER_TOKEN_X; a comment line naming RUNNER_TOKEN_XY stays as it is (a whole-line match)."""
+        h = Host(self, conf={'TOKEN_ENV': 'RUNNER_TOKEN_X', 'TOKEN_FILE': 'token-x'})
+        h.write(h.live, OLD, 0o600)
+        with open(h.rpath('config.toml'), 'a') as f:
+            f.write('# token = "env:RUNNER_TOKEN_XY"\n')
+        r = h.rotate()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        v = h.read(h.path('logs', 'validated-1.toml'))
+        self.assertEqual(re.findall(r'(?m)^token = .*$', v), ['token = "env:RUNNER_TOKEN_X_NEXT"'] * 2)
+        self.assertIn('\n# token = "env:RUNNER_TOKEN_XY"\n', v)
+        self.assertEqual(h.bytes(os.path.join(h.R, 'token-x')), NEW.encode())
+
+
+@needs_container
+class Leak(unittest.TestCase):
+    def test_the_token_is_in_no_output_and_no_log_under_bash_x(self):
+        """rotate under `bash -x`: neither token appears in stdout, stderr or any stub log."""
+        h = Host(self)
+        r1 = h.rotate(x=True)
+        self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+        self.assertIn('+ ', r1.stderr, 'the trace ran')
+        text = r1.stdout + r1.stderr
+        for d, _, names in os.walk(h.path('logs')):
+            for n in names:
+                with open(os.path.join(d, n), errors='replace') as f:
+                    text += f.read()
+        for t in (NEW, OLD):
+            self.assertEqual(text.count(t), 0)
+
+
+# THE KILLS: (command, when, Nth call, text in its arguments, after the PASS?) -> each step of rotate
+KILLS = [('head', 'after', 1, '257', False), ('truncate', 'after', 1, '', False), ('cmp', 'after', 1, '', False),
+         ('sed', 'after', 1, '_NEXT', False), ('runner-start', 'before', 1, 'validate', False),
+         ('runner-start', 'after', 1, 'validate', False), ('validate-class', 'after', 1, '', True),
+         ('sync', 'after', 1, '', True), ('ln', 'before', 1, '', True), ('ln', 'after', 1, '', True),
+         ('mv', 'before', 1, '', True), ('mv', 'after', 1, '', True), ('stat', 'after', 1, '%Z', True)]
+
+
+def follow(test, h):
+    """Run rotate with NEW again, following each printed fix (an `rm` of the file it names), until it installs or says
+    `already this token`; a refusal that repeats is a failure. Returns the outputs."""
+    seen, outs = set(), []
+    for _ in range(6):
+        r = h.rotate()
+        outs.append(r.stdout)
+        if r.returncode == 0 or 'already this token' in r.stdout:
+            return outs
+        test.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        test.assertNotIn(r.stdout, seen, 'a refusal that repeats: %r' % outs)
+        seen.add(r.stdout)
+        m = re.search(r'`rm (\S+)`', r.stdout)
+        test.assertIsNotNone(m, 'a refusal with no fix to follow: ' + r.stdout)
+        test.assertIn(m.group(1), (h.next, h.old))
+        os.remove(m.group(1))
+    test.fail('no install after the fixes: %r' % outs)
+
+
+@needs_container
+class Kill(unittest.TestCase):
+    def test_a_sigkill_at_each_step_leaves_the_old_or_the_validated_token_and_a_way_on(self):
+        for name, when, n, text, passed in KILLS:
+            with self.subTest('%s %s' % (when, name)):
+                h = Host(self)
+                h.kill(name, when, n, text)
+                r = h.rotate()
+                self.assertEqual(r.returncode, -9, r.stdout + r.stderr)
+                self.assertIn('kill %s %s %d' % (when, name, n), h.events())
+                live = h.bytes(h.live)
+                self.assertIn(live, (OLD.encode(), NEW.encode()) if passed else (OLD.encode(),),
+                              'the live file after a kill %s %s' % (when, name))
+                h.unkill()
+                outs = follow(self, h)
+                self.assertEqual(h.bytes(h.live), NEW.encode(), outs)
+                self.assertFalse(os.path.lexists(h.next), outs)
+
+
+@needs_container
+class Stamp(unittest.TestCase):
+    def test_a_ctime_before_the_clock_read_before_the_rename_refuses_with_the_way_back(self):
+        """The rename must stamp the live file (restart's AFTER): a %Z after the `mv` older than the second read just
+        before it (a stubbed stat) refuses, exit 1, and prints the way back with its condition."""
+        h = Host(self)
+        h.stat_z(1000000000)
+        r = h.rotate()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn('REFUSE', r.stdout)
+        self.assertNotIn('NEW TOKEN WRITTEN', r.stdout)
+        self.assertIn(WAY_BACK + ': `mv -f %s %s`' % (h.old, h.live), r.stdout)
+        os.remove(h.path('stubs', 'stat'))         # the control: the real stat
+        os.rename(h.old, h.live)
+        r = h.rotate()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+
+class Release(unittest.TestCase):
+    def test_runner_token_is_an_executable_bash_file_of_the_tree(self):
+        p = os.path.join(REPO, 'linux-docker', 'bin', 'runner-token')
+        self.assertEqual(mode(p), 0o755)
+        with open(p) as f:
+            self.assertEqual(f.readline(), '#!/usr/bin/env bash\n')
+
+
+if __name__ == '__main__':
+    unittest.main()

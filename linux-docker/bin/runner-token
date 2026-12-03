@@ -1,0 +1,184 @@
+#!/usr/bin/env bash
+# runner-token rotate|restart — as RS_USER: change the GitHub token runscaler runs with, by a NEW token (GitHub: a new
+# fine-grained token with the old one's settings, never Regenerate: the old token stays valid until a person deletes it
+# on GitHub, so runscaler keeps working until its restart). Runs from the release tree: ~/build/bin/runner-token (not
+# installed into ~/bin). linux-docker/README.md, "Token rotation", is the procedure.
+# THE COMMON START (both verbs), in this order: pool-image.sh's lock (~/.config/runner/pool-image.lock, fd 8, flock -n:
+#   the lock pool-image.sh and install-release.sh take; held: REFUSE, exit 4, nothing read), taken before anything is
+#   sourced from ~/build, and this run's pid written into it; a window journal of the updater refuses; runner-facts.sh
+#   sourced and the jq checked (tested_jq); THE NAMES: config.toml's `token = "env:..."` lines name ONE env, which is
+#   host.conf's TOKEN_ENV, whose file (runner-start's rule: token- and the part after RUNNER_TOKEN_, lower case) is
+#   TOKEN_FILE, and its [[scaleset]] names are MAIN_SET and SMALL_SET; the live token file (TOKEN_FILE) is there.
+# rotate: the new token on STDIN (never an argument, an env var or a shell variable). It refuses, changing nothing, when
+#   `<file>_next` is there (a cut run: `rm` it), when the live file is not RS_USER's, when `<file>.old` is there (a rotate
+#   not finished, or nothing to go back to: each says its exit), or when stdin is not 20-255 bytes of [A-Za-z0-9_] after
+#   at most one trailing newline is stripped, or is the live token already. The token goes into `<file>_next` (0600,
+#   never over a file). VALIDATED BEFORE ANY SWAP: a temp copy of config.toml whose every `token = "env:<TOKEN_ENV>"`
+#   line names `<TOKEN_ENV>_NEXT` (runner-start reads that env from `<file>_next`) is validated by `runner-start
+#   validate` and classed by validate-class: only PASS installs; API-ONLY is tried 3 times (RUNNER_TOKEN_RETRY_PAUSE
+#   apart); a refusal shows the verdict and runscaler's `  ✗ ` line only. On PASS: `_next` synced, `ln -f live
+#   live.old`, `mv -f _next live`. The rename sets the live file's CTIME, `restart`'s AFTER (an mtime would be `_next`'s
+#   write time, before the validate): a ctime after the rename older than the clock's second read just before it
+#   refuses, with the way back. runscaler is not restarted.
+# restart: runscaler starts on the token file on disk, proven. It refuses (and offers no way back) unless runscaler's
+#   unit is enabled, active and not frozen; exit 5 when config.toml was installed after the running process started (a
+#   config change waits for its restart: the next step is named). SKIP: no restart when THE RUNS RULE (runner-facts.sh's
+#   `runs`) says the process started after the live file's ctime. Else it waits for a QUIET pool, by core/idle.jq alone
+#   over healthz_pair (an empty state: no set is excused), for 60 min of reads (RUNNER_TOKEN_QUIET_PAUSE apart); not
+#   quiet: REFUSE, and when the last read's only reasons are readiness (a set not listed or not ready), the hand
+#   restart. Right before the restart FreezerState and SKIP are read again; the clock must be past the live file's ctime
+#   second (at most 5 s of waiting); `systemctl --user restart runscaler` keeps fd 8, so a long drain keeps the lock.
+#   THE PROOF: the RUNS RULE with AFTER = the live file's ctime AND `pool-ready` READY (up to 40 reads,
+#   RUNNER_TOKEN_READY_PAUSE apart). YES with a `.old` of other bytes: THE DELETE LINE (the old token may be deleted on
+#   GitHub, then `rm .old`); NO: its cause, then the way back with its condition (only while the old token still exists).
+# LIMITS: a backward clock step soon after a runscaler crash-restart can give a false YES (a start stamped after a later
+#   rename), as in pool-image.sh; the tests stub runscaler, so what real runscaler validate prints is not proven here.
+# Exit: 0 done (rotate: installed; restart: the proof says YES); 1 REFUSE; 2 usage; 3 restart's proof says NO; 4 the
+#   lock is held; 5 a config change waits for its restart.
+# Env: RUNNER_TOKEN_RETRY_PAUSE (s, default 20), RUNNER_TOKEN_QUIET_PAUSE (s, default 60), RUNNER_TOKEN_READY_PAUSE (s,
+#   default 15): the pauses, whole seconds.
+set -uo pipefail
+# THE HOST CONFIG: every value of this host (users, ports, addresses, names) is in HOST_CONF, root's file, never in
+# this script; linux-docker/host.conf.example names each key. Absent, not root's, writable by another user, a line that
+# is not KEY=value, any key twice (read or not) or a key missing: REFUSE on stderr, exit 1, before anything else runs.
+HOST_CONF=/etc/liveapp-ci/host.conf
+host_conf() {   # host_conf SCRIPT KEY...: each named KEY's line in HOST_CONF sets that variable
+  local me=$1 l k o seen=" "; shift
+  o=$(stat -c '%a %U' "$HOST_CONF" 2>/dev/null) || { echo "$me: REFUSE no host config $HOST_CONF (linux-docker/README.md)" >&2; exit 1; }
+  [[ $o =~ ^[0-7][0145][0145]\ root$ ]] || { echo "$me: REFUSE $HOST_CONF must be root's and writable by root only: [$o]" >&2; exit 1; }
+  while IFS= read -r l || [ -n "$l" ]; do
+    case $l in ''|'#'*) continue ;; esac
+    [[ $l =~ ^([A-Z][A-Z0-9_]*)=([A-Za-z0-9][A-Za-z0-9._:/-]*)$ ]] || { echo "$me: REFUSE $HOST_CONF: want KEY=value, got [$l]" >&2; exit 1; }
+    k=${BASH_REMATCH[1]}; [[ $seen != *" $k "* ]] || { echo "$me: REFUSE $HOST_CONF names $k twice" >&2; exit 1; }
+    seen="$seen$k "; [[ " $* " == *" $k "* ]] || continue
+    printf -v "$k" %s "${BASH_REMATCH[2]}"
+  done < "$HOST_CONF"
+  for k in "$@"; do [[ $seen == *" $k "* ]] || { echo "$me: REFUSE $HOST_CONF lacks $k (linux-docker/host.conf.example)" >&2; exit 1; }; done
+}
+host_conf runner-token RS_USER RS_HEALTH_PORT TOKEN_ENV TOKEN_FILE MAIN_SET SMALL_SET
+umask 077
+export LC_ALL=C
+R=$HOME/.config/runner; CFG=$R/config.toml; LOCK=$R/pool-image.lock; B=$HOME/build; CORE=$B/core
+STATE=$HOME/.local/state/runner-updater; J=$STATE/window; WINDOWS=$STATE/windows
+LIVE=$R/${TOKEN_FILE}; NEXT=${LIVE}_next; OLD=$LIVE.old
+ME='~/build/bin/runner-token'   # this tool, as its texts name it (the release tree's copy)
+WAYBACK='The way back, ONLY while the old token still exists on GitHub'
+RETRY_PAUSE=${RUNNER_TOKEN_RETRY_PAUSE:-20} QUIET_PAUSE=${RUNNER_TOKEN_QUIET_PAUSE:-60} READY_PAUSE=${RUNNER_TOKEN_READY_PAUSE:-15}
+unset RUNNER_TOKEN_RETRY_PAUSE RUNNER_TOKEN_QUIET_PAUSE RUNNER_TOKEN_READY_PAUSE   # read: no child gets them
+usage() { echo "usage: runner-token rotate|restart (rotate: the new token on stdin; linux-docker/README.md, \"Token rotation\")"; exit 2; }
+for v in "$RETRY_PAUSE" "$QUIET_PAUSE" "$READY_PAUSE"; do [[ $v =~ ^[0-9]{1,4}$ ]] || usage; done
+[ $# -eq 1 ] || usage
+case $1 in rotate|restart) MODE=$1 ;; *) usage ;; esac
+say() { printf 'runner-token: %s\n' "$*"; }
+W= MINE=0   # W: this run's temp folder; MINE: `_next` is this run's (a refusal removes it)
+clean() {
+  [ "$MINE" = 0 ] || rm -f -- "$NEXT"
+  MINE=0
+  [ -z "$W" ] || { rm -f -- "$W/config.toml" "$W/out" "$W/facts" "$W/state" "$W/hz" "$W/idle"; rmdir -- "$W"; }
+  W=
+}
+die() { say "REFUSE $*"; clean; exit 1; }
+[ "$(id -un)" = "${RS_USER}" ] || die "run me as ${RS_USER}: nothing changed"
+
+# THE COMMON START (the header)
+exec 8>> "$LOCK" || die "cannot open the lock $LOCK: nothing changed"
+if ! flock -n 8; then
+  say "REFUSE an image change or an install runs (pid $(head -n 1 "$LOCK" 2> /dev/null) holds $LOCK): try later; nothing changed"
+  exit 4
+fi
+printf '%s\n' "$$" > "$LOCK"
+if [ -e "$J" ] || [ -L "$J" ]; then
+  die "a window journal is there ($J): the updater is changing the pool. As ${RS_USER}: ~/bin/runner-updater pass, then status, until status shows no window journal line; then this again; nothing changed"
+fi
+# shellcheck source=../setup/runner-facts.sh
+. "$B/setup/runner-facts.sh" || die "cannot read $B/setup/runner-facts.sh (is this release's linux-docker/ ~/build?): nothing changed"
+tested_jq || die "jq $JQV is not tested (core/TESTED_JQ): nothing changed"
+cr=$(config_read "$CFG") || die "config.toml cannot be read: ${cr:-no answer}; nothing changed"
+SETS=$(sed -n 2p <<< "$cr" | jq -r '.sets | join(" ")' 2> /dev/null) || SETS=
+NSETS=$(wc -w <<< "$SETS")
+want=$(printf '%s\n' "${MAIN_SET}" "${SMALL_SET}" | sort | paste -sd ' ' -)
+[ "$(tr ' ' '\n' <<< "$SETS" | sort | paste -sd ' ' -)" = "$want" ] \
+  || die "config.toml's sets ($SETS) are not host.conf's MAIN_SET and SMALL_SET (${MAIN_SET} ${SMALL_SET}): nothing changed"
+all=$(grep -cE "^[[:space:]]*[\"']?token[\"']?[[:space:]]*[=.]" "$CFG")
+good=$(grep -cxE 'token = "env:RUNNER_TOKEN_[A-Z0-9_]+"' "$CFG")
+[ "$all" = "$good" ] && [ "$good" = "$NSETS" ] \
+  || die "config.toml has $good \`token = \"env:RUNNER_TOKEN_...\"\` lines of $all token lines, for $NSETS sets (one each): nothing changed"
+envs=$(sed -n 's/^token = "env:\(RUNNER_TOKEN_[A-Z0-9_]*\)"$/\1/p' "$CFG" | sort -u)
+[ "$(wc -l <<< "$envs")" = 1 ] || die "the sets do not all name one token env ($(paste -sd ' ' - <<< "$envs")): nothing changed"
+[ "$envs" = "${TOKEN_ENV}" ] || die "host.conf's TOKEN_ENV (${TOKEN_ENV}) is not the env config.toml's sets name ($envs): nothing changed"
+f=token-$(printf %s "${envs#RUNNER_TOKEN_}" | tr 'A-Z' 'a-z')   # runner-start's rule
+[ "$f" = "${TOKEN_FILE}" ] || die "host.conf's TOKEN_FILE (${TOKEN_FILE}) is not the file runner-start reads for $envs ($f): nothing changed"
+{ [ -f "$LIVE" ] && [ ! -L "$LIVE" ]; } || die "no token file $LIVE (a plain file; linux-docker/README.md, Install step 8): nothing changed"
+
+differs() { [ -e "$OLD" ] && ! [ "$OLD" -ef "$LIVE" ] && ! cmp -s -- "$OLD" "$LIVE"; }   # `.old` holds another token
+
+rotate() {
+  local o n try rc cls x r t z
+  if [ -e "$NEXT" ] || [ -L "$NEXT" ]; then
+    die "$NEXT is there: a rotate was cut before it ended. \`rm $NEXT\`, then rotate again; nothing changed"
+  fi
+  o=$(stat -c %u -- "$LIVE")
+  [ "$o" = "$(id -u)" ] || die "$LIVE is not ${RS_USER}'s (its owner is uid $o): runner-start would give runscaler an empty token. Fix it as root: \`chown ${RS_USER}: $LIVE\`, then rotate again; nothing changed"
+  if [ -e "$OLD" ] || [ -L "$OLD" ]; then
+    if [ "$OLD" -ef "$LIVE" ] || cmp -s -- "$OLD" "$LIVE"; then
+      die "$OLD holds the token that is on disk: nothing to go back to: \`rm $OLD\`, then rotate again; nothing changed"
+    fi
+    die "a rotate is not finished: $OLD holds the token before it. If the old token still exists on GitHub: run \`$ME restart\`. If you already deleted the old token on GitHub: \`rm $OLD\`. Nothing changed"
+  fi
+  # the token: stdin into _next, never over a file (noclobber: O_EXCL), never through a shell variable
+  ( set -C; exec head -c 257 > "$NEXT" ) || die "cannot write $NEXT: nothing changed"
+  MINE=1
+  [ "$(tail -c 1 -- "$NEXT" | wc -l)" = 0 ] || truncate -s -1 -- "$NEXT" || die "cannot strip the newline of $NEXT: nothing changed"
+  n=$(stat -c %s -- "$NEXT")
+  if [ "$n" -lt 20 ] || [ "$n" -gt 255 ] || [ "$(tr -d 'A-Za-z0-9_' < "$NEXT" | wc -c)" != 0 ]; then
+    die "the token on stdin is not 20 to 255 letters, digits and _ (one newline at its end is allowed): nothing changed"
+  fi
+  if cmp -s -- "$NEXT" "$LIVE"; then die "already this token: $LIVE holds it; nothing changed"; fi
+  # VALIDATED BEFORE ANY SWAP: every set's token line names <TOKEN_ENV>_NEXT, which runner-start reads from _next
+  W=$(mktemp -d) || die "cannot make a temp folder: nothing changed"
+  sed "s/^token = \"env:${TOKEN_ENV}\"\$/token = \"env:${TOKEN_ENV}_NEXT\"/" "$CFG" > "$W/config.toml" \
+    || die "cannot write the temp config $W/config.toml: nothing changed"
+  if [ "$(grep -cxF "token = \"env:${TOKEN_ENV}_NEXT\"" "$W/config.toml")" != "$NSETS" ] \
+     || grep -qF "${TOKEN_ENV}\"" "$W/config.toml"; then
+    die "the temp config does not name ${TOKEN_ENV}_NEXT in each of its $NSETS sets: nothing changed"
+  fi
+  try=0
+  while :; do
+    try=$((try + 1))
+    RUNNER_START_CONFIG=$W/config.toml "$HOME/bin/runner-start" validate > "$W/out" 2>&1 < /dev/null; rc=$?
+    cls=$("$HOME/bin/validate-class" "$rc" "$W/out" 2> /dev/null < /dev/null) || cls=
+    [ "$cls" = API-ONLY ] && [ "$try" -lt 3 ] || break
+    sleep "$RETRY_PAUSE"
+  done
+  if [ "$cls" != PASS ]; then
+    x=$(grep -m 1 '^  ✗ ' "$W/out"); r=$(grep -m 1 '^runner-start: REFUSE ' "$W/out")
+    case $cls in
+      API-ONLY) say "REFUSE GitHub did not accept the new token, or did not answer: nothing changed (validate tried $try times)" ;;
+      NON-API) say "REFUSE the token was NOT tested: ${r:-$x}"; x= ;;
+      *) say "REFUSE validate's answer is ${cls:-not classed} (validate-class): the token was not proven: nothing changed" ;;
+    esac
+    [ -z "$x" ] || printf '%s\n' "$x"
+    clean
+    exit 1
+  fi
+  MINE=0
+  clean
+  MINE=1
+  sync -- "$NEXT" || die "cannot sync $NEXT: nothing changed"
+  t=$(date +%s)
+  ln -f -- "$LIVE" "$OLD" || die "cannot link $LIVE to $OLD: nothing changed"
+  if ! mv -f -- "$NEXT" "$LIVE"; then rm -f -- "$OLD"; die "cannot rename $NEXT to $LIVE: nothing changed"; fi
+  MINE=0
+  z=$(stat -c %Z -- "$LIVE")
+  if ! [[ $z =~ ^[0-9]+$ ]] || [ "$z" -lt "$t" ]; then
+    say "REFUSE the new token is in $LIVE, but its change time ($z) is before the clock's second right before its rename ($t): restart could not prove when it was put in place. Check the host clock."
+    say "$WAYBACK: \`mv -f $OLD $LIVE\` (the rename sets the change time), then rotate again later."
+    exit 1
+  fi
+  echo "NEW TOKEN WRITTEN AND VALID. runscaler still runs the old token until \`restart\`."
+  echo "Next, at a quiet time: $ME restart"
+}
+
+restart() { die "restart is not built yet: nothing done"; }
+
+case $MODE in rotate) rotate ;; restart) restart ;; esac
