@@ -424,6 +424,25 @@ class Proof(unittest.TestCase):
         self.assertIn(WAY_BACK, r.stdout)
         self.assertEqual(json_tap(h)['ready_calls'], 40)
 
+    def test_a_pause_with_leading_zeros_is_decimal_and_another_word_is_a_usage_error(self):
+        """F9: a pause knob of 1-4 digits is read as decimal (10#): RUNNER_TOKEN_READY_PAUSE=0008 waits 8 s between
+        READY reads and ends the READY timeout by the NO path (exit 3, its minutes, the way back), not by an arithmetic
+        error; a value that is not 1-4 digits refuses at the start (usage, exit 2), for every knob."""
+        h = rotated(self, fake=True)
+        h.set_unit(start=ctime(h) + 1)
+        h.tap(ready=False)
+        r = h.restart(env={'RUNNER_TOKEN_READY_PAUSE': '0008'})
+        self.assertEqual(r.returncode, 3, say(r))
+        self.assertIn('not READY within 6 min (40 reads of pool-ready)', r.stdout)
+        self.assertIn(WAY_BACK, r.stdout)
+        self.assertEqual(len([e for e in h.events() if e == 'sleep 8']), 39)
+        for knob in ('RUNNER_TOKEN_READY_PAUSE', 'RUNNER_TOKEN_QUIET_PAUSE', 'RUNNER_TOKEN_RETRY_PAUSE'):
+            for v in ('x', '12345', '-1', '8 9'):   # (an empty value is the default)
+                with self.subTest(knob, value=v):
+                    r = h.restart(env={knob: v})
+                    self.assertEqual(r.returncode, 2, say(r))
+                    self.assertIn('usage: runner-token', say(r))
+
     def test_ready_on_the_third_read_is_yes(self):
         h = rotated(self)
         h.tap(ready_from=3)
