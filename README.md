@@ -70,7 +70,7 @@ Do the steps in this order. Each step is one System Settings path or one line to
     - Resource owner: the account or organization that owns the repositories (an organization scale set: the organization).
     - A repository scale set: Repository access "Only select repositories" (the repositories you configured), and Repository permissions → **Administration: Read and write**. You need admin access to those repositories.
     - An organization scale set: Organization permissions → **Self-hosted runners: Read and write** and **Administration: Read**. You must be an owner of the organization.
-    - Expiration: 90 days. Put the expiry date in your calendar: an expired token leaves jobs queued, and nothing on the Mac warns. Rotate it before then ([docs/operations.md](docs/operations.md), "Token rotation").
+    - Expiration: 90 days. Put the expiry date in your calendar: an expired token leaves jobs queued, and nothing on the Mac warns. Rotate it before then ([docs/operations.md](docs/operations.md), "Token rotation"; on a Linux host: [linux-docker/README.md](linux-docker/README.md), "Token rotation").
     - An organization can require an owner to approve the token. Until it is approved, step 16 fails: check the token's status on GitHub first.
 
     Put it on the Mac from **your own terminal** (a hidden prompt; the token never appears on screen or in a command line). For `token = "env:RUNNER_TOKEN_OWNER"` the file is `token-owner` (the part after `RUNNER_TOKEN_`, in lower case; letters, digits and `_` only):
