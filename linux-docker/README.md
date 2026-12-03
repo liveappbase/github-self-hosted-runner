@@ -27,6 +27,7 @@ Status: these scripts run one host (Ubuntu 26.04, x86_64, Docker 29.9.0). They m
 | `bin/runner-start` | RS_USER | The unit's start command: checks the config, D1, the registry and the token files, then starts runscaler. |
 | `bin/validate-class` | RS_USER | The class of one `runner-start validate` result (PASS, API-ONLY, NON-API or UNKNOWN): the same rule as the Mac's `bin/validate-class`. |
 | `bin/pool-ready` | RS_USER | Is runscaler serving exactly the named sets, each ready? |
+| `bin/runner-token` | RS_USER | Changes the GitHub token of a running host: `rotate` puts a new token in place only after GitHub accepted it, and `restart` restarts runscaler at a quiet time and proves that it runs the token on disk ("Token rotation", below). It runs from `~/build` (`~/build/bin/runner-token`); nothing installs it into `~/bin`. |
 | `image/Dockerfile` | RUN_USER | The runner image: GitHub's runner image by digest (the pinned base), the runner of the release 02-d1.sh fetched, plus bubblewrap, a locale and build tools, and gh from GitHub's own apt repository (cli.github.com), never Ubuntu's ("gh from GitHub's apt repository: this release's image, and the way back", below). |
 | `image/githubcli-archive-key.asc` | (the build) | The key of GitHub's gh repository: GitHub CLI's public key as keyserver.ubuntu.com serves it under its fingerprint. A file of the recipe: the build fetches no key. |
 | `image/apt-key-pinned.sh` | (the build) | Run inside the image build, before apt reads GitHub's repository: the keyring apt trusts for it must hold one primary key, the fingerprint the Dockerfile names (the Mac's `bin/linux-image-build` checks its apt keys by the same rule). |
@@ -93,6 +94,7 @@ git clone --branch v<version> --depth 1 https://github.com/liveappbase/github-se
    ```
    read -rs "t?GitHub token: " && print -rn -- "$t" | ssh <RS_USER>@<host> 'umask 077 && cat > ~/.config/runner/<TOKEN_FILE>'; unset t
    ```
+   This line is for the first token only. To change the token later, use "Token rotation" (below), never this line: its `cat >` empties the live file first, so a bad paste leaves no good token on disk.
 9. **runscaler (RS_USER).** On a fresh host, one with no `~/bin/runner`, it installs runscaler v0.22.0 from step 4's download: its sha256 checked, into `~/bin/runner.new`, then renamed over `~/bin/runner`. On a host with one, it keeps it as it is and checks the config with it: runscaler v0.22.0, or v0.12.0 (the way back, and the runscaler of a host installed before this release). Any other runscaler there, and it stops before it changes anything, naming `pool-image.sh runscaler`, the one step that changes runscaler ("runscaler: the release this one pins, and the way back", below). The config it renders names runscaler's log with a top-level `log-file` line: `runner.log` in RS_USER's `~/.config/runner`, the file the updater and `pool-image.sh` read (without that line, runscaler v0.10 and later write their log elsewhere). `runner-start` refuses a config whose `log-file` is another file or is inside a table, and a config with no `log-file` line, on every runscaler. It must end with `03 DONE (real)`:
    ```
    ssh <RS_USER>@<host> 'bash -s -- real' < linux-docker/setup/03-runscaler.sh
@@ -111,6 +113,36 @@ git clone --branch v<version> --depth 1 https://github.com/liveappbase/github-se
    ssh <RS_USER>@<host> 'bash ~/build/setup/04-timer.sh'
    ```
    Then the same line with `<RUN_USER>`.
+
+## Token rotation
+
+Change the token before it expires. `~/build/bin/runner-token`, as RS_USER, does it in two steps: `rotate` puts the new token on disk only after GitHub accepted it, and `restart` restarts runscaler at a quiet time and proves that runscaler runs the token on disk. runscaler reads its token only when it starts, so until `restart` it runs the old one.
+
+1. **A new token (on GitHub).** Create a NEW token with the same settings as the old one (Install step 8), and do not use "Regenerate token" on the old one. Both tokens then work until you delete the old one, so the host keeps serving jobs with the old token until its restart. If the organization requires an owner to approve the token, wait until GitHub shows it as approved: until then `rotate` refuses it.
+2. **rotate (RS_USER).** From a hidden prompt: the token goes on stdin, never into a command line:
+   ```
+   read -rs "t?GitHub token: " && print -rn -- "$t" | ssh <RS_USER>@<host> '~/build/bin/runner-token rotate'; unset t
+   ```
+   It writes the token to `<TOKEN_FILE>_next`, runs `runner-start validate` on a copy of config.toml that names that file, and only on PASS keeps the live file as `<TOKEN_FILE>.old` and renames the new one over `<TOKEN_FILE>`. It must end with `NEW TOKEN WRITTEN AND VALID`. A refusal changes nothing and names its fix. It restarts nothing.
+3. **restart (RS_USER), at a quiet time.** It waits up to 60 minutes for the pool to be quiet (the updater's own idle rule), restarts runscaler (a drain: it ends when no job runs, at most 70 minutes), and then proves that runscaler runs the token on disk: the process started after the token file changed, and both sets are READY (it waits up to 10 minutes for that). If runscaler already started after the change, it restarts nothing and gives only the proof:
+   ```
+   ssh -o ServerAliveInterval=60 <RS_USER>@<host> '~/build/bin/runner-token restart'
+   ```
+4. **The old token.** Only when `restart` ends with `YES` and prints `you may delete the old token on GitHub`: delete the old token on GitHub (if no other host uses it), then remove the old file. `rotate` refuses while it is there:
+   ```
+   ssh <RS_USER>@<host> 'rm ~/.config/runner/<TOKEN_FILE>.old'
+   ```
+
+What `restart` ends with:
+- `YES` (exit 0): runscaler runs the token on disk.
+- `NO` (exit 3): it names why, for example: the process did not restart, or the sets were not READY within 10 minutes (the new token may be refused by GitHub, or GitHub is slow). With a `.old` of another token, it also prints the way back (below).
+- `REFUSE` (exit 1): the unit is not enabled, not active or frozen (each with its fix); the pool was not quiet within 60 minutes; or the host clock is behind the token file's change time. Nothing was restarted.
+- exit 4: an image change or an install holds the lock: try later. `rotate` too.
+- exit 5: config.toml is newer than the running runscaler, so a config change waits for its restart. The line says what to check first (`~/bin/runner-updater status`), then how to restart by hand at a quiet time.
+
+**Not quiet only because of readiness.** When the pool is not quiet only because a set is not ready or not listed in `/healthz` (so it serves no job), `restart` says so and prints the hand restart: at a quiet time, as RS_USER, `systemctl --user restart runscaler`, then the `restart` line again for the proof (it then restarts nothing).
+
+**The way back.** It is printed with `NO`, and it is valid ONLY while the old token still exists on GitHub: `mv -f ~/.config/runner/<TOKEN_FILE>.old ~/.config/runner/<TOKEN_FILE>` as RS_USER (the rename sets the file's change time, which the proof reads), then the `restart` line again. The old token then runs again: do not delete it. Once the old token is deleted on GitHub there is no way back: find why GitHub refuses the new token (not approved, expired, other permissions), then `rm` the `.old` file and rotate again with a token GitHub accepts.
 
 ## A new runner release
 
