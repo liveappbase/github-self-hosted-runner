@@ -199,6 +199,25 @@ class Skip(unittest.TestCase):
         self.assertEqual(h.restarts(), [])
         self.assertIn('tap read 2: freeze', h.events())
 
+    def test_a_unit_disabled_or_stopped_at_the_last_quiet_read_is_not_restarted(self):
+        """F2: the unit is read again right before the restart (enabled, active, not frozen), as pool-image.sh does
+        before its start: a person's `disable --now`, `disable` or `stop` just after the quiet pair's last read gets
+        no restart (a restart would start CI again), exit 1, and the unit stays as that person left it."""
+        for act, enabled, active, text in (('disable', False, False, 'not enabled'),
+                                           ('disable-only', False, True, 'not enabled'),
+                                           ('stop', True, False, 'not active')):
+            with self.subTest(act):
+                h = rotated(self)
+                h.tap(at_read={'2': [act]})
+                r = h.restart()
+                self.assertEqual(r.returncode, 1, say(r))
+                self.assertIn('tap read 2: ' + act, h.events())
+                self.assertIn(text, r.stdout)
+                self.assertEqual(h.restarts(), [])
+                self.assertNotIn(WAY_BACK, r.stdout)
+                u = h.unit_now()
+                self.assertEqual((u['enabled'], u['active']), (enabled, active))
+
     def test_a_restart_by_someone_else_between_the_quiet_read_and_ours_skips_ours(self):
         h = rotated(self, fake=True)
         h.tap(at_read={'2': ['restart']})

@@ -257,13 +257,18 @@ proof() {   # THE PROOF: the RUNS RULE with AFTER = the live file's ctime, and p
   exit 0
 }
 
-restart() {
-  local fz p i c d
+unit_ok() {   # runscaler's unit: enabled, active and not frozen (unit_read, then FreezerState); else REFUSE with its fix
+  local fz
   unit_read || die "systemd's answer about runscaler cannot be read: nothing done"
   [ "$UNIT_FILE" = enabled ] || die "runscaler's unit is not enabled ($UNIT_FILE): CI is off. Enable it once what turned it off is done (\`systemctl --user enable --now runscaler\`), then this again; nothing done"
   [ "$UNIT_ACTIVE" = active ] || die "runscaler is not active ($UNIT_ACTIVE): it runs no token. Start it first (\`systemctl --user start runscaler\`, which reads the token on disk), then this again for the proof; nothing done"
   fz=$(freezer)
   [ "$fz" = running ] || die "runscaler's unit is $fz (FreezerState), not running: \`systemctl --user thaw runscaler\` first, then this again; nothing done"
+}
+
+restart() {
+  local p i c d
+  unit_ok
   p=$(proc_now)
   i=$(install_of "$CFG" "$WINDOWS")
   if unstarted "$p" "$i"; then
@@ -285,8 +290,6 @@ restart() {
     clean
     exit 1
   fi
-  fz=$(freezer)
-  [ "$fz" = running ] || die "runscaler's unit is $fz (FreezerState), not running: \`systemctl --user thaw runscaler\` first, then this again; nothing done"
   if skip; then
     say "runscaler (pid ${RUNS_PROC% *}) started after the token file's change: no restart"
     proof
@@ -296,6 +299,7 @@ restart() {
     [ "$(date +%s)" -lt "$d" ] || die "the clock is behind the token file's change time ($c): check the host clock; nothing done"
     sleep 0.2
   done
+  unit_ok   # read again right before the restart: a person may have disabled, stopped or frozen it meanwhile
   say "restarting runscaler (a drain: it ends when no job runs, at most 70 min)"
   systemctl --user restart runscaler 9>&- < /dev/null || say "systemctl --user restart runscaler failed (exit $?): the proof says what runs"
   proof
