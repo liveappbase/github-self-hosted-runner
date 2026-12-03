@@ -26,7 +26,8 @@ program under test):
   else it answers GitHub's 401 API line, exit 1, and runs no runscaler substitute;
 - ~/bin/validate-class: tap `class` {rc, out} answers instead of the real one;
 - KILLS (Host.kill): a substitute of a command that SIGKILLs runner-token's whole process group (each cell starts it in
-  a session of its own) before or after the Nth call of that command whose arguments hold a given text.
+  a session of its own: the session id), and its own group when another (a validate under timeout), before or after
+  the Nth call of that command whose arguments hold a given text.
 """
 import fcntl
 import hashlib
@@ -36,6 +37,7 @@ import shutil
 import signal
 import stat
 import subprocess
+import threading
 import time
 
 from tests.hetzner.support import Pool, digest
@@ -213,7 +215,10 @@ if k['name'] == NAME and k['text'] in ' '.join(a):
 def kill():
     with open(SB + '/logs/events.log', 'a') as f:
         f.write('kill %s %s %d\n' % (k['when'], NAME, k['n']))
-    os.killpg(os.getpgid(0), signal.SIGKILL)
+    # runner-token's group (the cell starts it in a session of its own: the session id is its pid and its group),
+    # then this command's own group when another (a validate runs under timeout, in timeout's own group)
+    for g in dict.fromkeys((os.getsid(0), os.getpgid(0))):
+        os.killpg(g, signal.SIGKILL)
 if hit and k['when'] == 'before':
     kill()
 r = subprocess.run([REAL] + a)
@@ -276,10 +281,10 @@ class Host(Pool):
         cur.update(kw)
         self.write(self.path('tap.json'), json.dumps(cur))
 
-    def token(self, *args, stdin=None, x=False, env=None, timeout=300):
+    def token(self, *args, stdin=None, x=False, env=None, timeout=300, during=None):
         """runner-token ARGS as RS_USER runs it (its own #! line; `bash -x` with x), in a session of its own (a kill
-        cell's SIGKILL ends its group, never the cell), STDIN (bytes or str) on its stdin (else /dev/null). Returns
-        (CompletedProcess, pid)."""
+        cell's SIGKILL ends its group, never the cell), STDIN (bytes or str) on its stdin (else /dev/null); DURING, a
+        function, runs in a thread with runner-token's pid while it runs. Returns (CompletedProcess, pid)."""
         self.files()
         e = dict(self.env(), **KNOBS)
         e.update(env or {})
@@ -293,6 +298,9 @@ class Host(Pool):
             except ProcessLookupError:
                 pass
         self.test.addCleanup(stop)
+        if during is not None:
+            t = threading.Thread(target=during, args=(p.pid,), daemon=True)
+            t.start()
         data = stdin.encode() if isinstance(stdin, str) else stdin
         try:
             out, err = p.communicate(data, timeout=timeout)

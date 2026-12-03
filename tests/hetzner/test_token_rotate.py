@@ -20,9 +20,12 @@
 Every cell runs the real scripts (support.Pool's production run, tests/hetzner/tokenlib.py's taps) in a throwaway
 container, as RS_USER. Named for its CI part, test_token_*.py (.github/workflows/release-check.yml).
 """
+import fcntl
 import json
 import os
 import re
+import signal
+import time
 import unittest
 
 from tests.hetzner.support import REPO, needs_container
@@ -464,6 +467,81 @@ class LeakInRefusal(unittest.TestCase):
                             seen += f.read()
                 for t in (NEW, OLD):
                     self.assertEqual(seen.count(t), 0, t)
+
+
+def lock_free(h):
+    """pool-image.lock can be taken now (a new open, flock -n): no process holds it."""
+    fd = os.open(os.path.join(h.R, 'pool-image.lock'), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except BlockingIOError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def alive(pid):
+    try:
+        with open('/proc/%d/stat' % pid) as f:
+            return f.read().split(') ', 1)[1][0] != 'Z'
+    except (OSError, IndexError):
+        return False
+
+
+@needs_container
+class ValidateLimit(unittest.TestCase):
+    def hang_pids(self, h):
+        return [int(x) for x in (h.read(h.path('logs', 'hang.pid')) or '').split()]
+
+    def test_a_validate_that_hangs_is_ended_within_its_limit_and_refused(self):
+        """F8: each validate runs under `timeout -k 10 LIMIT` (RUNNER_TOKEN_VALIDATE_LIMIT, default 300 s), in its own
+        process group: one that hangs and ignores SIGTERM is killed, the rotate refuses within LIMIT + 10 s and a margin,
+        nothing changed, the validate is gone and the lock is free."""
+        h = Host(self)
+        b = snap(h)
+        h.runner = {'hang': True, 'rc': 0, 'out': PASS_OUT['out']}
+        t0 = time.monotonic()
+        r = h.rotate(env={'RUNNER_TOKEN_VALIDATE_LIMIT': '2'})
+        took = time.monotonic() - t0
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn('validate did not end within 2 s', r.stdout)
+        self.assertLess(took, 40, 'bounded: 2 s, then 10 s to the KILL')
+        unchanged(self, h, b, r)
+        pids = self.hang_pids(h)
+        self.assertEqual(len(pids), 1, 'the validate hung once, and was not tried again')
+        self.assertFalse(alive(pids[0]), 'the validate that hung is gone')
+        self.assertTrue(lock_free(h))
+
+    def test_a_validate_that_hangs_does_not_keep_the_lock_when_runner_token_alone_is_killed(self):
+        """F8: the validate gets no fd 8: runner-token SIGKILLed alone (not its group) while the validate hangs, the lock
+        is free at once, while that validate still runs (the control that the kill came during it)."""
+        h = Host(self)
+        h.runner = {'hang': True, 'rc': 0, 'out': PASS_OUT['out']}
+        seen = []
+
+        def kill_parent(pid):
+            end = time.monotonic() + 60
+            while not self.hang_pids(h) and time.monotonic() < end:
+                time.sleep(0.05)
+            seen.extend(self.hang_pids(h))
+            os.kill(pid, signal.SIGKILL)
+        r = h.token('rotate', stdin=NEW + '\n', during=kill_parent)[0]
+        self.assertEqual(r.returncode, -9, r.stdout + r.stderr)
+        self.assertEqual(len(seen), 1, 'the kill came while the validate hung')
+        try:
+            self.assertTrue(alive(seen[0]), 'the validate still runs')
+            self.assertTrue(lock_free(h), 'a validate that outlives runner-token holds the lock')
+        finally:
+            os.kill(seen[0], signal.SIGKILL)
+
+    def test_a_limit_that_is_not_1_to_9999_is_a_usage_error(self):
+        h = Host(self)
+        for v in ('0', '0000', 'x', '10000', '-5'):
+            with self.subTest(v):
+                r = h.rotate(env={'RUNNER_TOKEN_VALIDATE_LIMIT': v})
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertEqual(validates(h), [])
 
 
 # THE KILLS: (command, when, Nth call, text in its arguments, after the PASS?) -> each step of rotate
