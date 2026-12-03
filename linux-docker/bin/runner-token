@@ -70,7 +70,7 @@ for v in "$RETRY_PAUSE" "$QUIET_PAUSE" "$READY_PAUSE"; do [[ $v =~ ^[0-9]{1,4}$ 
 [ $# -eq 1 ] || usage
 case $1 in rotate|restart) MODE=$1 ;; *) usage ;; esac
 say() { printf 'runner-token: %s\n' "$*"; }
-W= MINE=0   # W: this run's temp folder; MINE: `_next` is this run's (a refusal removes it)
+W= MINE=0 LIVE_Z=   # LIVE_Z: the live file's ctime, by live_ok; W: this run's temp folder; MINE: `_next` is this run's (a refusal removes it)
 clean() {
   [ "$MINE" = 0 ] || rm -f -- "$NEXT"
   MINE=0
@@ -200,7 +200,19 @@ rotate() {
 }
 
 freezer() { local o; o=$(exec 8>&- 9>&-; systemctl --user show runscaler -p FreezerState 2> /dev/null < /dev/null) || o=; o=${o#FreezerState=}; printf '%s' "${o:-unknown}"; }
-after() { stat -c %Z -- "$LIVE"; }   # AFTER: the live file's ctime (the rename's)
+after() { local z; z=$(stat -c %Z -- "$LIVE" 2> /dev/null) && [[ $z =~ ^[0-9]+$ ]] && printf '%s' "$z"; }   # AFTER: the
+# live file's ctime (the rename's); rc 1 and nothing printed when it cannot be read
+live_ok() {   # the live token file as runner-start starts on it: a non-empty regular 0600 file of RS_USER; LIVE_Z its ctime
+  local o n m u z k
+  LIVE_Z=
+  o=$(stat -c '%s %a %u %Z %F' -- "$LIVE" 2> /dev/null) || die "cannot read the token file $LIVE (stat failed): nothing done"
+  [[ $o =~ ^([0-9]+)\ ([0-7]+)\ ([0-9]+)\ ([0-9]+)\ (.+)$ ]] || die "cannot read the token file $LIVE (stat: [$o]): nothing done"
+  n=${BASH_REMATCH[1]} m=${BASH_REMATCH[2]} u=${BASH_REMATCH[3]} z=${BASH_REMATCH[4]} k=${BASH_REMATCH[5]}
+  if [ "$k" != 'regular file' ] || [ "$m" != 600 ] || [ "$u" != "$(id -u)" ]; then
+    die "the token file $LIVE is not a non-empty regular 0600 file of ${RS_USER} ($k, $n bytes, mode $m, uid $u): runner-start would not start on it, so runscaler is not restarted. Put the token file right (linux-docker/README.md, Install step 8), then this again; nothing done"
+  fi
+  LIVE_Z=$z
+}
 skip() { runs "$(after)" - $SETS; }   # THE RUNS RULE alone: the process started after the token file's change
 
 quiet() {   # 0: core/idle.jq says idle on a pair of reads; 1: not within 60 min of reads (IDLE_WHY)
@@ -235,7 +247,7 @@ no() {   # THE PROOF says NO: its cause, then the way back with its condition (o
 
 proof() {   # THE PROOF: the RUNS RULE with AFTER = the live file's ctime, and pool-ready READY
   local a p fz n ready=0
-  a=$(after)
+  a=$(after) || no "the token file's change time cannot be read (stat $LIVE)"
   fz=$(freezer)
   [ "$fz" = running ] || no "runscaler's unit is $fz (FreezerState), not running"
   p=$(proc_now)
@@ -270,6 +282,7 @@ unit_ok() {   # runscaler's unit: enabled, active and not frozen (unit_read, the
 restart() {
   local p i c d
   unit_ok
+  live_ok
   p=$(proc_now)
   i=$(install_of "$CFG" "$WINDOWS")
   if unstarted "$p" "$i"; then
@@ -283,7 +296,7 @@ restart() {
   fi
   # the clock past the token file's change second, BEFORE the quiet pair: from the pair's last read to the restart
   # only the unit is read again (a wait there is time in which a job may start)
-  c=$(after); d=$(( $(date +%s) + 5 ))
+  c=$LIVE_Z; d=$(( $(date +%s) + 5 ))   # the token file's ctime, read at the start
   while [ "$(date +%s)" -le "$c" ]; do   # a start in the change's own second reads as before it (runs: -gt)
     [ "$(date +%s)" -lt "$d" ] || die "the clock is behind the token file's change time ($c): check the host clock; nothing done"
     sleep 0.2
@@ -298,7 +311,7 @@ restart() {
     clean
     exit 1
   fi
-  c=$(after)
+  live_ok; c=$LIVE_Z   # the token file and the unit read again right before the restart
   unit_ok   # read again right before the restart: a person may have disabled, stopped or frozen it meanwhile
   if [[ $UNIT_START =~ ^[0-9]+$ ]] && [ "$UNIT_START" -gt "$c" ]; then   # SKIP again, from that same read
     say "runscaler (pid $UNIT_PID) started after the token file's change: no restart"
