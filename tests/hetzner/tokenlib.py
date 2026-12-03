@@ -13,8 +13,9 @@ program under test):
 - `systemctl --user show runscaler -p FreezerState` answers systemd.json's `freezer` (default `running`), logged as
   the pool stub logs a call (and its fds 8 and 9); tap `at_freezer` {N: [ACTION...]} acts once the Nth FreezerState
   read is answered: `freeze`, or hzlib's (`stop`, `disable`, ...); the pool stub gets the caller's fds; a restart or
-  try-restart of a frozen unit is refused (exit 1), as systemd refuses it; tap `on_restart`: `noop` (the restart is
-  logged and does nothing: the process did not restart) or `freeze` (after the restart, the unit reads frozen);
+  try-restart of a frozen unit thaws it first, then runs, as systemd does (systemctl(1), `freeze`: a frozen unit is
+  thawed just before a job runs on it); tap `on_restart`: `noop` (the restart is logged and does nothing: the
+  process did not restart) or `freeze` (after the restart, the unit reads frozen);
 - `curl` counts its /healthz reads; tap `at_read` {N: [ACTION...]} acts once the Nth read is answered: `freeze` (the
   unit reads frozen), `rm:PATH` (PATH removed), or hzlib's actions: `restart` (an independent restart of runscaler:
   its start is the clock now), `disable`, `disable-only`, `stop`, ...;
@@ -104,9 +105,11 @@ if a[:3] == ['--user', 'show', 'runscaler'] and 'Environment' in a:
     sys.exit(0)
 RESTART = a[:1] == ['--user'] and a[1:] in (['restart', 'runscaler'], ['try-restart', 'runscaler'])
 if RESTART and hzlib.load('systemd.json').get('freezer', 'running') == 'frozen':
-    log()
-    sys.stderr.write('Failed to %s runscaler.service: Unit runscaler.service is frozen.\n' % a[1])
-    sys.exit(1)
+    # systemd thaws a frozen unit before it runs a job on it (systemctl(1), `freeze`), then the job runs
+    st = hzlib.load('systemd.json')
+    st['freezer'] = 'running'
+    hzlib.save('systemd.json', st)
+    hzlib.event('thaw runscaler (before its %s job)' % a[1])
 if RESTART and tap.get('on_restart') == 'noop':
     log()
     hzlib.event('restart noop')
