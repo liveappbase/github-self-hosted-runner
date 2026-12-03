@@ -17,8 +17,8 @@
 #   token"). The token goes into `<file>_next` (0600, never over a file; this run's from its open, so a write that fails
 #   leaves none). VALIDATED BEFORE ANY SWAP: a temp copy of config.toml whose every `token = "env:<TOKEN_ENV>"`
 #   line names `<TOKEN_ENV>_NEXT` (runner-start reads that env from `<file>_next`) is validated by `runner-start
-#   validate` (each try under timeout: RUNNER_TOKEN_VALIDATE_LIMIT, without fd 8) and classed by validate-class: only
-#   PASS installs; API-ONLY is tried 3 times (RUNNER_TOKEN_RETRY_PAUSE apart); a refusal shows the verdict and
+#   validate` (each try under `timeout -k 10 RUNNER_TOKEN_VALIDATE_LIMIT`, without fd 8) and classed by validate-class:
+#   only PASS installs; API-ONLY is tried 3 times (RUNNER_TOKEN_RETRY_PAUSE apart); a refusal shows the verdict and
 #   runscaler's `  ✗ ` line only, never a line that holds the new or the live token. On PASS: `_next` synced, `ln -f live
 #   live.old`, `mv -f _next live`. The rename sets the live file's CTIME, `restart`'s AFTER (an mtime would be `_next`'s
 #   write time, before the validate): a ctime after the rename older than the clock's second read just before it
@@ -30,23 +30,27 @@
 #   for its restart: the next step is named). SKIP: no restart when THE RUNS RULE (runner-facts.sh's `runs`) says the
 #   process started after the live file's ctime (the one the token file check read). Else the clock must be past the
 #   live file's ctime second (at most 5 s of waiting), then it waits for a QUIET pool, by core/idle.jq alone over
-#   healthz_pair (an empty state: no set is excused), for 60 min of reads (RUNNER_TOKEN_QUIET_PAUSE apart); not quiet: REFUSE, and when every reason of the last
-#   verdict is a readiness one (a set not listed or not ready, also joined from the two reads), the hand restart.
+#   healthz_pair (an empty state: no set is excused), for 60 min of reads (RUNNER_TOKEN_QUIET_PAUSE apart); not quiet:
+#   REFUSE, and when every reason of the last verdict is a readiness one (a set not listed or not ready, also joined
+#   from the two reads), the hand restart.
 #   Between the quiet pair's last read and the restart only this is read again: the token file, and the unit (enabled,
 #   active, FreezerState, and SKIP from its start time). The restart is `systemctl --user try-restart runscaler`, which
 #   never starts a unit that is not running (a stop or `disable --now` after that read: no start, the proof says NO);
-#   it keeps fd 8, so a long drain keeps the lock. THE PROOF: the RUNS RULE with AFTER = the live file's ctime AND `pool-ready` READY (up to 40
-#   reads, RUNNER_TOKEN_READY_PAUSE apart), all of one process (its PID and start read before the READY reads and again
+#   it keeps fd 8, so a long drain keeps the lock. THE PROOF: the RUNS RULE with AFTER = the live file's ctime AND
+#   `pool-ready` READY (up to 40 reads, RUNNER_TOKEN_READY_PAUSE apart), all of one process (its PID and start read before the READY reads and again
 #   after the runs rule). YES with a `.old` of other bytes: THE DELETE LINE (the old token may be deleted on
 #   GitHub, then `rm .old`); NO: its cause, then the way back with its condition (only while the old token still exists).
 # LIMITS: a backward clock step soon after a runscaler crash-restart can give a false YES (a start stamped after a later
 #   rename), as in pool-image.sh; the tests stub runscaler, so what real runscaler validate prints is not proven here;
-#   a writer of ~/.config/runner other than RS_USER's own tools, and an EnvironmentFile= of the unit, are not checked.
+#   a writer of ~/.config/runner other than RS_USER's own tools, and an EnvironmentFile= of the unit, are not checked;
+#   the validate's timeout signals runner-start, its direct child, and on Ubuntu 26.04 (uutils timeout) not its process
+#   group, so a TERM-ignoring grandchild of a hung validate (a command runner-start runs before it execs runscaler) may
+#   outlive the refusal: it has no fd 8 and no token, and its output goes to the temp folder.
 # Exit: 0 done (rotate: installed; restart: the proof says YES); 1 REFUSE; 2 usage; 3 restart's proof says NO; 4 the
 #   lock is held; 5 a config change waits for its restart.
 # Env: RUNNER_TOKEN_RETRY_PAUSE (s, default 20), RUNNER_TOKEN_QUIET_PAUSE (s, default 60), RUNNER_TOKEN_READY_PAUSE (s,
 #   default 15): the pauses; RUNNER_TOKEN_VALIDATE_LIMIT (s, default 300, at least 1): the bound of each validate (then
-#   SIGTERM, and SIGKILL 10 s later). Each 1-4 digits, read as decimal; else a usage error.
+#   SIGTERM to it, and SIGKILL 10 s later: LIMITS). Each 1-4 digits, read as decimal; else a usage error.
 set -uo pipefail
 # THE HOST CONFIG: every value of this host (users, ports, addresses, names) is in HOST_CONF, root's file, never in
 # this script; linux-docker/host.conf.example names each key. Absent, not root's, writable by another user, a line that
@@ -184,8 +188,9 @@ rotate() {
   try=0
   while :; do
     try=$((try + 1))
-    # each try bounded (timeout: its own process group, KILL 10 s after TERM) and without the lock's fd 8, so a
-    # validate that hangs ends and never holds the lock past this run
+    # each try bounded (timeout: TERM, then KILL 10 s later, to runner-start, its direct child; a TERM-ignoring
+    # grandchild may outlive it: LIMITS) and without the lock's fd 8, so a validate that hangs ends and never holds the
+    # lock past this run
     RUNNER_START_CONFIG=$W/config.toml timeout -k 10 "$VALIDATE_LIMIT" "$HOME/bin/runner-start" validate > "$W/out" 2>&1 < /dev/null 8>&-; rc=$?
     if [ "$rc" = 124 ] || [ "$rc" = 137 ]; then cls=TIMEOUT; break; fi
     cls=$("$HOME/bin/validate-class" "$rc" "$W/out" 2> /dev/null < /dev/null) || cls=
