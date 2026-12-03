@@ -110,7 +110,23 @@ f=token-$(printf %s "${envs#RUNNER_TOKEN_}" | tr 'A-Z' 'a-z')   # runner-start's
 [ "$f" = "${TOKEN_FILE}" ] || die "host.conf's TOKEN_FILE (${TOKEN_FILE}) is not the file runner-start reads for $envs ($f): nothing changed"
 { [ -f "$LIVE" ] && [ ! -L "$LIVE" ]; } || die "no token file $LIVE (a plain file; linux-docker/README.md, Install step 8): nothing changed"
 
-differs() { [ -e "$OLD" ] && ! [ "$OLD" -ef "$LIVE" ] && ! cmp -s -- "$OLD" "$LIVE"; }   # `.old` holds another token
+# same_token A B: 0 A and B hold the same token as runner-start loads it (`$(cat FILE)`: its trailing newlines stripped),
+# 1 another token, anything else: a file that cannot be read (never "another"). The bytes stay in python3's memory.
+same_token() {
+  python3 -I -c '
+import sys
+try:
+    a, b = [open(p, "rb").read().rstrip(b"\n") for p in sys.argv[1:3]]
+except OSError:
+    sys.exit(2)
+sys.exit(0 if a == b else 1)' "$1" "$2" 2> /dev/null < /dev/null
+}
+differs() {   # `.old` holds another token (a compare that cannot read it: not another)
+  local rc
+  [ -e "$OLD" ] && ! [ "$OLD" -ef "$LIVE" ] || return 1
+  same_token "$OLD" "$LIVE"; rc=$?
+  [ "$rc" = 1 ]
+}
 
 rotate() {
   local o n try rc cls x r t z
@@ -120,9 +136,11 @@ rotate() {
   o=$(stat -c %u -- "$LIVE")
   [ "$o" = "$(id -u)" ] || die "$LIVE is not ${RS_USER}'s (its owner is uid $o): runner-start would give runscaler an empty token. Fix it as root: \`chown ${RS_USER}: $LIVE\`, then rotate again; nothing changed"
   if [ -e "$OLD" ] || [ -L "$OLD" ]; then
-    if [ "$OLD" -ef "$LIVE" ] || cmp -s -- "$OLD" "$LIVE"; then
+    rc=0; [ "$OLD" -ef "$LIVE" ] || { same_token "$OLD" "$LIVE"; rc=$?; }
+    if [ "$rc" = 0 ]; then
       die "$OLD holds the token that is on disk: nothing to go back to: \`rm $OLD\`, then rotate again; nothing changed"
     fi
+    [ "$rc" = 1 ] || die "$OLD or $LIVE cannot be read: check them; nothing changed"
     die "a rotate is not finished: $OLD holds the token before it. If the old token still exists on GitHub: run \`$ME restart\`. If you already deleted the old token on GitHub: \`rm $OLD\`. Nothing changed"
   fi
   # the token: stdin into _next, never over a file (noclobber: O_EXCL), never through a shell variable
@@ -133,7 +151,9 @@ rotate() {
   if [ "$n" -lt 20 ] || [ "$n" -gt 255 ] || [ "$(tr -d 'A-Za-z0-9_' < "$NEXT" | wc -c)" != 0 ]; then
     die "the token on stdin is not 20 to 255 letters, digits and _ (one newline at its end is allowed): nothing changed"
   fi
-  if cmp -s -- "$NEXT" "$LIVE"; then die "already this token: $LIVE holds it; nothing changed"; fi
+  same_token "$NEXT" "$LIVE"; rc=$?
+  [ "$rc" != 0 ] || die "already this token: $LIVE holds it; nothing changed"
+  [ "$rc" = 1 ] || die "$LIVE cannot be read: nothing changed"
   # VALIDATED BEFORE ANY SWAP: every set's token line names <TOKEN_ENV>_NEXT, which runner-start reads from _next
   W=$(mktemp -d) || die "cannot make a temp folder: nothing changed"
   sed "s/^token = \"env:${TOKEN_ENV}\"\$/token = \"env:${TOKEN_ENV}_NEXT\"/" "$CFG" > "$W/config.toml" \

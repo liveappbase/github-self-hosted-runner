@@ -192,6 +192,20 @@ class Input(unittest.TestCase):
                 self.assertEqual(os.stat(h.old).st_ino, ino, 'the old inode is .old, by a link')
                 self.assertFalse(os.path.lexists(h.next))
 
+    def test_a_live_file_with_trailing_newlines_and_the_same_token_refuses_already(self):
+        """F1: runner-start loads the token as `$(cat FILE)`, so its trailing newlines are no part of it: a live file of
+        OLD and one or two newlines, and OLD pasted, is the same token (no validate, no install)."""
+        for why, live in (('one newline', OLD + '\n'), ('two newlines', OLD + '\n\n')):
+            with self.subTest(why):
+                h = Host(self)
+                h.write(h.live, live, 0o600)
+                b = snap(h)
+                r = h.rotate(OLD + '\n')
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn('already this token', r.stdout)
+                unchanged(self, h, b, r)
+                self.assertEqual(validates(h), [])
+
     def test_the_same_token_refuses_already_and_writes_nothing(self):
         h = Host(self)
         b = snap(h)
@@ -231,13 +245,13 @@ class Leftovers(unittest.TestCase):
     def test_an_old_file_of_the_live_token_names_rm_old_and_no_way_back(self):
         """`.old` the same inode as the live file (a cut between `ln` and `mv`), or the same bytes: "nothing to go back
         to: rm .old"; no way back is offered (`mv -f .old live` fails on one inode: measured)."""
-        for why in ('one inode', 'the same bytes'):
+        for why in ('one inode', 'the same bytes', 'the same token and a newline'):
             with self.subTest(why):
                 h = Host(self)
                 if why == 'one inode':
                     os.link(h.live, h.old)
                 else:
-                    h.write(h.old, OLD, 0o600)
+                    h.write(h.old, OLD + ('\n' if 'newline' in why else ''), 0o600)
                 b = snap(h)
                 r = h.rotate()
                 self.assertEqual(r.returncode, 1, r.stdout + r.stderr)

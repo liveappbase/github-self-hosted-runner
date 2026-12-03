@@ -339,6 +339,27 @@ class DeleteLine(unittest.TestCase):
         self.assertIn('YES', r.stdout)
         self.assertNotIn(DELETE, r.stdout)
 
+    def test_an_old_file_of_the_same_token_and_a_newline_or_unreadable_prints_no_delete_line(self):
+        """F1: `.old` is compared as runner-start loads a token (trailing newlines stripped), and a compare that cannot
+        read it is "not different": `.old` = the live token and a newline, or a `.old` no read can open (a folder),
+        gets no delete line on YES and no way back on NO."""
+        for why in ('the live token and a newline', 'a folder'):
+            for ready in (True, False):
+                with self.subTest(why, ready=ready):
+                    h = rotated(self)
+                    os.remove(h.old)
+                    if why == 'a folder':
+                        os.mkdir(h.old, 0o700)
+                    else:
+                        h.write(h.old, NEW + '\n', 0o600)
+                    if not ready:
+                        h.tap(ready=False)
+                    r = h.restart()
+                    self.assertEqual(r.returncode, 0 if ready else 3, say(r))
+                    self.assertIn('YES' if ready else 'NO: ', r.stdout)
+                    self.assertNotIn(DELETE, r.stdout)
+                    self.assertNotIn(WAY_BACK, r.stdout)
+
     def test_yes_after_the_way_back_prints_no_delete_line(self):
         h = rotated(self)
         r = h.restart()
