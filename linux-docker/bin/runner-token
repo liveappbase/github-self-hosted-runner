@@ -74,7 +74,7 @@ W= MINE=0 LIVE_Z=   # LIVE_Z: the live file's ctime, by live_ok; W: this run's t
 clean() {
   [ "$MINE" = 0 ] || rm -f -- "$NEXT"
   MINE=0
-  [ -z "$W" ] || { rm -f -- "$W/config.toml" "$W/out" "$W/facts" "$W/state" "$W/hz" "$W/idle"; rmdir -- "$W"; }
+  [ -z "$W" ] || { rm -f -- "$W/config.toml" "$W/out" "$W/shown" "$W/facts" "$W/state" "$W/hz" "$W/idle"; rmdir -- "$W"; }
   W=
 }
 die() { say "REFUSE $*"; clean; exit 1; }
@@ -171,7 +171,10 @@ rotate() {
     sleep "$RETRY_PAUSE"
   done
   if [ "$cls" != PASS ]; then
-    x=$(grep -m 1 '^  ✗ ' "$W/out"); r=$(grep -m 1 '^runner-start: REFUSE ' "$W/out")
+    # the lines that may be shown: none that holds the new token or the live one (`_next` and the live file are the
+    # fixed-string patterns), so no token reaches a variable, the output or a trace
+    grep -v -F -f "$NEXT" -- "$W/out" 2> /dev/null < /dev/null | grep -v -F -f "$LIVE" > "$W/shown" 2> /dev/null
+    x=$(grep -m 1 '^  ✗ ' "$W/shown"); r=$(grep -m 1 '^runner-start: REFUSE ' "$W/shown")
     case $cls in
       API-ONLY) say "REFUSE GitHub did not accept the new token, or did not answer: nothing changed (validate tried $try times)" ;;
       NON-API) say "REFUSE the token was NOT tested: ${r:-$x}"; x= ;;
