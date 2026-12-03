@@ -465,6 +465,7 @@ class Sandbox:
         'setup/pool-image.sh': [('HOST_CONF=/etc/liveapp-ci/host.conf\n', 'HOST_CONF=@ROOT@/host.conf\n')],
         'bin/runner-start': [('HOST_CONF=/etc/liveapp-ci/host.conf\n', 'HOST_CONF=@ROOT@/host.conf\n')],
         'bin/pool-ready': [('HOST_CONF=/etc/liveapp-ci/host.conf\n', 'HOST_CONF=@ROOT@/host.conf\n')],
+        'bin/runner-token': [('HOST_CONF=/etc/liveapp-ci/host.conf\n', 'HOST_CONF=@ROOT@/host.conf\n')],
         # the updater sets its own PATH (the system folders): the copy puts the cell's substitutes first
         'bin/runner-updater': [('HOST_CONF=/etc/liveapp-ci/host.conf\n', 'HOST_CONF=@ROOT@/host.conf\n'),
                                ('PATH=/usr/bin:/bin:/usr/sbin:/sbin\n', 'PATH=@ROOT@/stubs:/usr/bin:/bin:/usr/sbin:/sbin\n')],
@@ -485,6 +486,7 @@ class Sandbox:
                 'setup/03-runscaler.sh': ('/etc/liveapp-ci',), 'setup/pool-image.sh': ('/etc/liveapp-ci',),
                 'setup/04-timer.sh': ('/etc/liveapp-ci',),
                 'bin/pool-ready': ('/etc/liveapp-ci',), 'bin/runner-updater': ('/etc/liveapp-ci',),
+                'bin/runner-token': ('/etc/liveapp-ci',),
                 'setup/runner-release.sh': ('api.github.com', '//github.com', '/etc/ssl')}
     # The original lines a copy may differ in (pin_lines_only): the rewrites above, and the pins Pool rewrites
     PIN_LINE = re.compile(r'(HOST_CONF|RR_API|RR_DL|RR_SRC|RR_SELF_API|TGZ_SHA|BIN_SHA|PROCFS)=.*|PATH=/usr/bin:/bin:/usr/sbin:/sbin'
