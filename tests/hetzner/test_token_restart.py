@@ -69,6 +69,35 @@ class Refusals(unittest.TestCase):
                 # refused before the first /healthz read: no 60 min of reads first
                 self.assertEqual(json_tap(h).get('hz_reads', 0), 0, 'it read /healthz before it refused')
 
+    def test_a_live_token_file_runner_start_would_refuse_is_never_restarted_on(self):
+        """F5: the live token file must be a non-empty regular 0600 file of RS_USER (what runner-start starts on) at the
+        start of `restart` and again right before the restart, and a stat of it that fails is a refusal (never
+        arithmetic on an empty value): an empty file, mode 0644, another owner, a stat that fails, and the file removed
+        after the quiet pair's last read: exit 1, no restart (a restart would stop a healthy runscaler for one that
+        cannot start)."""
+        def failing_stat(h):
+            h.write(h.path('stubs', 'stat'), '#!/bin/bash\ncase " $* " in *" %s "*) exit 1 ;; esac\n'
+                    'exec /usr/bin/stat "$@"\n' % h.live, 0o755)
+        cases = {
+            'empty': lambda h: h.write(h.live, '', 0o600),
+            'mode 0644': lambda h: os.chmod(h.live, 0o644),
+            'another owner': lambda h: os.chown(h.live, 1234, 1234),
+            'a stat that fails': failing_stat,
+            'removed after the last quiet read': lambda h: h.tap(at_read={'2': ['rm:' + h.live]}),
+        }
+        for why, setup in cases.items():
+            with self.subTest(why):
+                h = rotated(self)
+                setup(h)
+                r = h.restart()
+                self.assertEqual(r.returncode, 1, say(r))
+                self.assertIn('REFUSE', r.stdout)
+                self.assertIn(h.live, r.stdout)
+                self.assertEqual(h.restarts(), [])
+                self.assertNotIn('YES', r.stdout)
+                if 'removed' not in why:              # refused at the start: before the first /healthz read
+                    self.assertEqual(json_tap(h).get('hz_reads', 0), 0, 'it read /healthz before it refused')
+
     def test_a_config_installed_after_the_start_refuses_with_exit_5_and_a_next_step_that_runs(self):
         h = rotated(self)
         m = int(os.stat(h.rpath('config.toml')).st_mtime)

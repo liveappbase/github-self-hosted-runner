@@ -12,7 +12,8 @@ program under test):
   the pool stub logs a call (and its fds 8 and 9); the pool stub gets the caller's fds; tap `on_restart`: `noop` (the restart is logged and does nothing: the process did not
   restart) or `freeze` (after the restart, the unit reads frozen);
 - `curl` counts its /healthz reads; tap `at_read` {N: [ACTION...]} acts once the Nth read is answered: `freeze` (the
-  unit reads frozen), `restart` (an independent restart of runscaler, hzlib's: its start is the clock now);
+  unit reads frozen), `rm:PATH` (PATH removed), or hzlib's actions: `restart` (an independent restart of runscaler:
+  its start is the clock now), `disable`, `disable-only`, `stop`, ...;
 - ~/bin/pool-ready: tap `ready` false (NOT READY on every call) or `ready_from` N (NOT READY before the Nth call);
 - ~/bin/runner (runscaler): each `validate --config FILE` copies FILE to logs/validated-N.toml; tap `age_next` sets the
   mtime of the token file's `_next` back 10 s (a start can then fall between its write and the rename);
@@ -104,6 +105,8 @@ for act in tap.get('at_read', {}).get(str(tap['hz_reads']), []):
         st = hzlib.load('systemd.json')
         st['freezer'] = 'frozen'
         hzlib.save('systemd.json', st)
+    elif act.startswith('rm:'):           # a file removed (the live token file, by a person)
+        os.remove(act[3:])
     else:
         hzlib.act(act)
 sys.exit(r.returncode)
