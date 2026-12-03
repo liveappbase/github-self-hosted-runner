@@ -28,9 +28,9 @@
 #   runner-start starts on; a stat that fails refuses), and the unit's Environment does not set RUNNER_START_CONFIG
 #   (another config); exit 5 when config.toml was installed after the running process started (a config change waits
 #   for its restart: the next step is named). SKIP: no restart when THE RUNS RULE (runner-facts.sh's `runs`) says the
-#   process started after the live file's ctime. Else the clock must be past the live file's ctime second (at most 5 s
-#   of waiting), then it waits for a QUIET pool, by core/idle.jq alone over healthz_pair (an empty state: no set is
-#   excused), for 60 min of reads (RUNNER_TOKEN_QUIET_PAUSE apart); not quiet: REFUSE, and when every reason of the last
+#   process started after the live file's ctime (the one the token file check read). Else the clock must be past the
+#   live file's ctime second (at most 5 s of waiting), then it waits for a QUIET pool, by core/idle.jq alone over
+#   healthz_pair (an empty state: no set is excused), for 60 min of reads (RUNNER_TOKEN_QUIET_PAUSE apart); not quiet: REFUSE, and when every reason of the last
 #   verdict is a readiness one (a set not listed or not ready, also joined from the two reads), the hand restart.
 #   Between the quiet pair's last read and the restart only this is read again: the token file, and the unit (enabled,
 #   active, FreezerState, and SKIP from its start time). The restart is `systemctl --user try-restart runscaler`, which
@@ -239,7 +239,8 @@ live_ok() {   # the live token file as runner-start starts on it: a non-empty re
   fi
   LIVE_Z=$z
 }
-skip() { runs "$(after)" - $SETS; }   # THE RUNS RULE alone: the process started after the token file's change
+skip() { runs "$LIVE_Z" - $SETS; }   # THE RUNS RULE alone: the process started after the token file's change (the
+# ctime live_ok read and checked: no second stat, whose failure would fall through to the quiet wait)
 
 quiet() {   # 0: core/idle.jq says idle on a pair of reads; 1: not within 60 min of reads (IDLE_WHY)
   local end now
