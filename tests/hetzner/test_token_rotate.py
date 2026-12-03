@@ -416,6 +416,38 @@ class Leak(unittest.TestCase):
             self.assertEqual(text.count(t), 0)
 
 
+@needs_container
+class LeakInRefusal(unittest.TestCase):
+    def test_a_validate_line_that_holds_the_token_is_never_shown_traced_or_logged(self):
+        """F6: a refusal shows runscaler's first `  ✗ ` line or runner-start's REFUSE line; one that holds the new token
+        (or the live one) is dropped before it reaches a shell variable: under `bash -x`, neither token is in stdout,
+        stderr (the trace) or any log, and the refusal still says what was refused."""
+        for why, out, cls, text in (
+                ('an API-ONLY line', '  ✗ scaleset[0] "linux-ci-main" GitHub API: token %s: 401 Unauthorized\n'
+                 'Error: validation failed\n', None, 'GitHub did not accept the new token'),
+                ('a REFUSE line', 'runner-start: REFUSE the token %s is refused\n', 'NON-API\n', 'the token was NOT tested'),
+                ('a REFUSE line of the live token', 'runner-start: REFUSE the token %s is refused\n', 'NON-API\n',
+                 'the token was NOT tested')):
+            with self.subTest(why):
+                h = Host(self)
+                b = snap(h)
+                h.runner = {'rc': 1, 'out': out % (OLD if 'live' in why else NEW)}
+                if cls:
+                    h.tap(**{'class': {'rc': 0, 'out': cls}})
+                r = h.rotate(x=True)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn(text, r.stdout)
+                self.assertIn('+ ', r.stderr, 'the trace ran')
+                unchanged(self, h, b, r)
+                seen = r.stdout + r.stderr
+                for d, _, names in os.walk(h.path('logs')):
+                    for n in names:
+                        with open(os.path.join(d, n), errors='replace') as f:
+                            seen += f.read()
+                for t in (NEW, OLD):
+                    self.assertEqual(seen.count(t), 0, t)
+
+
 # THE KILLS: (command, when, Nth call, text in its arguments, after the PASS?) -> each step of rotate
 KILLS = [('head', 'after', 1, '257', False), ('truncate', 'after', 1, '', False), ('cmp', 'after', 1, '', False),
          ('sed', 'after', 1, '_NEXT', False), ('runner-start', 'before', 1, 'validate', False),
