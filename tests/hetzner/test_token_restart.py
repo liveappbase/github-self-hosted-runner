@@ -253,6 +253,30 @@ class Skip(unittest.TestCase):
         self.assertEqual(r.returncode, 0, say(r))
         self.assertEqual(len(h.restarts()), 1)
 
+    def test_skip_reads_the_change_time_live_ok_checked_not_a_second_stat(self):
+        """G3: SKIP uses the token file's ctime that live_ok read and checked, not a second stat: a `stat -c %Z` of the
+        live file that fails right after live_ok's read (here: every one before the first /healthz read is answered: a
+        transient failure) still gives SKIP at once for a process that started after the change: YES on a busy pool,
+        no restart, no quiet wait (a failed second read fell through to the quiet wait: 60 min of reads, then REFUSE).
+        The control: the same stat, a process that started at the change: not quiet, REFUSE, no restart."""
+        for after_change in (True, False):
+            with self.subTest(started_after_the_change=after_change):
+                h = rotated(self, fake=True)
+                h.set_unit(start=ctime(h) + (1 if after_change else 0))
+                h.healthz_sets({'name': 'linux-ci-main', 'busy': 1}, {'name': 'linux-ci-small'})
+                h.write(h.path('stubs', 'stat'), '#!/bin/bash\nif [ "$*" = "-c %%Z -- %s" ] && ! grep -s -q hz_reads %s; then\n'
+                        '  echo "stat failed" >> %s; exit 1\nfi\nexec /usr/bin/stat "$@"\n'
+                        % (h.live, h.path('tap.json'), h.path('logs', 'events.log')), 0o755)
+                r = h.restart(env=SLOW)
+                self.assertEqual(h.restarts(), [])
+                if after_change:
+                    self.assertEqual(r.returncode, 0, say(r))
+                    self.assertIn('YES', r.stdout)
+                    self.assertNotIn('REFUSE', r.stdout)
+                else:
+                    self.assertEqual(r.returncode, 1, say(r))
+                    self.assertIn('REFUSE not quiet', r.stdout)
+
     def test_a_unit_frozen_between_the_quiet_read_and_the_restart_is_not_restarted(self):
         h = rotated(self)
         h.tap(at_read={'2': ['freeze']})          # the quiet pair's second read (SKIP read none: start <= ctime)
