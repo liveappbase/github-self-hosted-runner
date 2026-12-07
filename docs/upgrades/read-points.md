@@ -2,7 +2,7 @@
 
 runscaler (ysya/runscaler) moves fast, and each host pins its own version:
 
-- the Studio: `setup/downloads.manifest`, the `runner-darwin-arm64.tar.gz` line (v0.22.1 when this file was written);
+- the Studio: `setup/downloads.manifest`, the `runner-darwin-arm64.tar.gz` line (v0.22.1 when this file was written; now v0.23.0-liveapp.2, our MIT copy of v0.23.0 with the Tart drain fix, from liveappbase/runscaler: for a bump, FROM is v0.23.0 plus our commits, which a new copy must carry or drop on purpose);
 - the Linux host: `linux-docker/setup/03-runscaler.sh`, `PINNED=` (v0.22.0 when this file was written).
 
 A read point is a place where this repository's code depends on what runscaler writes or does: a log message and its
@@ -35,6 +35,9 @@ changes. A new read point in this repository's code gets its row in the same pul
 
 Upstream paths are as at v0.22.1; "ours" is this repository unless a row names the Studio's move script
 (`steps.zsh`, kept by the Studio's maintainers). Line numbers are hints: look for the literal in the named file.
+Checked again for the move to v0.23.0-liveapp.2: internal/health/health.go is unchanged; `Draining runners` and
+`Runner drain complete` gain a `pendingRegistrations` key (the readers match keys, so it is harmless); validate still
+checks GitHub's API before the Tart image (cmd/runner/cmd_validate.go).
 
 ### 1. Log messages the core and the move read (runner.log, charm text form)
 
@@ -86,7 +89,7 @@ Upstream paths are as at v0.22.1; "ours" is this repository unless a row names t
 | internal/config/config.go, internal/config/load.go, internal/config/defaults.go | config keys and tables (`log-file concurrent health-address drain-timeout provider max-runners`; `[tart] runner-dir cpu memory pool-size cache-budget dns`; per set `url name token provider labels runner-group max-runners runner-image disable-update`; `[scaleset.tart] …`), removed-key hard errors, defaults (runner-dir, health, retry, drain 60m) | config.toml.example; ru_config / ru_pools (bin/runner-updater-lib) | the live config stops loading, or ru_config refuses |
 | internal/lock/lock.go, cmd/runner/main.go | `/tmp/runner.lock`, flock EX|NB, taken first in `run` | bin/runner-lock-free, runner-enable (`lockf -k -t 0`), golden-build, linux-image-smoke, runner-updater-window | the lock test lies |
 | cmd/runner/service_env.go, cmd/runner/platform_guard.go | service WARN only for `io.github.ysya.runner`; root refusal | plist Label `sh.liveapp.mac-runner` | |
-| internal/controller/controller.go, cmd/runner/main.go | drain on SIGTERM: drain-timeout, then `Runner drain timed out; forcing remaining runners to stop` | bin/runner-disable (WAIT_S 3700), plist ExitTimeOut 3660 | disable waits wrong |
+| internal/controller/controller.go, cmd/runner/main.go, internal/provider/tart.go (bootVM: `tart run` outlives a cancelled work context in our copy) | drain on SIGTERM: drain-timeout, then `Runner drain timed out; forcing remaining runners to stop`; a 2nd signal cancels work (cuts every busy job) | bin/runner-disable (WAIT_S 3700; at most one SIGTERM per runscaler process: sigterm.sent), plist ExitTimeOut 3660 | disable waits wrong; a drain kills busy VMs again (a copy without the fix) |
 | cmd/runner/update_notice.go, cmd/runner/cmd_update.go | `runner update` is the only self-replace; `run` only WARNs | setup/downloads.manifest (the pin); never run `runner update` | |
 | release assets (.goreleaser.yaml) | asset `runner-darwin-arm64.tar.gz`, member `runner` | setup/downloads.manifest, install | install fails |
 

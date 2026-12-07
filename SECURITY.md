@@ -46,9 +46,11 @@ wall-check does not probe the rest. The IPv6 drop is softnet's code, multicast i
 
 Private repositories are recommended. If a scale set serves a public repository, set "Require approval for all outside collaborators" for fork pull requests: otherwise anyone can run code on your Mac by opening a pull request. For an organization scale set, the runner group's repository access decides which repositories can run jobs here, not config.toml: keep "Allow public repositories" off for that group. This repository itself has no runner: its own check runs on GitHub-hosted runners.
 
-## runscaler's limits (named, not patched)
+## runscaler's limits (named)
 
-- **Stopping kills running jobs.** `runner-disable` (and any stop of runscaler) drains, and the drain kills the VMs still running at its end. Stop only when the Mac is idle, and re-run a job the stop killed.
+The Mac runs our MIT copy of runscaler, v0.23.0-liveapp.2 ([liveappbase/runscaler](https://github.com/liveappbase/runscaler)): upstream's v0.23.0 with one fix, so that a stop lets busy macOS jobs finish. The limits below are upstream's.
+
+- **A stop drains, up to a limit.** `runner-disable` (and any SIGTERM to runscaler) drains: busy jobs run up to the drain-timeout (60 min), then runscaler's shutdown removes what is left. A second signal cuts every busy job (`runner-disable` sends at most one per runscaler process). A reboot, a logout or a third signal does not drain. Re-run a job a stop cut.
 - **Shared fate.** One runscaler process serves every scale set: an error in one stops all of them, with their running VMs.
 - **A refused VM start** (a stale stamp, low disk) leaves the job queued and leaves one never-connecting `runner-*` registration on GitHub per attempt (about one every 2 minutes). GitHub removes them after a day.
 - A failed `[tart] dns` setting only warns; the image's own DNS is a second layer.
