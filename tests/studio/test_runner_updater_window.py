@@ -4,7 +4,8 @@ WINDOW") of bin/runner-updater-window, for the family mac-golden (its builder: g
 The rig is test_runner_updater's (every path constant rewritten into a sandbox; ps and curl stubs; the real core), plus
 a fake host. FLAG is a file. runner-disable (a stub in the release's bin/) removes it and takes runscaler out of the ps
 output (scn/keep-proc.N: its call N leaves it there), and its call N appends scn/drain.N to runner.log (the stopped
-runscaler's last records); runner-enable writes it (scn/no-flag.N: not) and puts a runscaler started NOW into the ps
+runscaler's last records); scn/disable-fail: it removes FLAG and times out; scn/disable-nochange: it fails BEFORE it
+removes FLAG, with runner-disable's `nothing changed; no SIGTERM sent` last line; runner-enable writes it (scn/no-flag.N: not) and puts a runscaler started NOW into the ps
 output (launchd's start), sources scn/enable-hook.N, refuses with scn/enable-refuse.N's text (empty: the stamp's), and
 records the config's mtime and sha as it is called; its --check passes. runner-start validate answers from a scenario
 (scn/validate-prehook.N runs before it reads the config, scn/validate-hook.N after). golden-build
@@ -50,6 +51,7 @@ def today():
 
 DISABLE = '''F=%(flag)s PSD=%(psd)s S=%(scn)s LOG=%(log)s
 n=$(( $(/bin/cat $S/disable.n 2>/dev/null || print 0) + 1 )); print -r -- $n > $S/disable.n
+[[ -f $S/disable-nochange ]] && { print -rl -- "runner-disable: cannot lock sigterm.lock" "runner-disable: nothing changed; no SIGTERM sent"; exit 1 }
 /bin/rm -f $F
 [[ -f $S/disable-hook.$n ]] && source $S/disable-hook.$n
 [[ -f $S/disable-fail ]] && { print -r -- "runner-disable: still held after 3700s"; exit 1 }
@@ -638,6 +640,44 @@ class TestPreWindowStops(unittest.TestCase):
                       'window; run rebuild again\n' % w.r.config, res.stdout)
         self.assertEqual((w.calls('runner-disable'), os.path.exists(w.u.window)), ([], False))
         self.assertEqual(w.keys()[-1], 'closed')
+
+
+class TestRunnerDisableFails(unittest.TestCase):
+    """runner-disable fails (code review r1: Codex 6, Opus P3-3): the STOP says what FLAG says. FLAG present (a failure
+    that changed nothing: runner-disable's `nothing changed; no SIGTERM sent`): CI runs as it was, and RECOVER closes
+    the journal with no runner-disable and no runner-enable. FLAG gone (the drain wait's time-out, the control): the
+    drain wording."""
+
+    def test_a_failure_that_changed_nothing_says_flag_present_and_recover_changes_nothing(self):
+        w = Win(self)
+        w.put('disable-nochange')
+        res = w.run()
+        self.assertNotEqual(res.returncode, 0, res.stdout)
+        self.assertIn('runner-updater: STOP runner-disable failed (exit 1, above): it changed nothing: FLAG is present, '
+                      'so CI runs as it was; the window journal stays open: RECOVER closes it and changes nothing on '
+                      'CI\n', res.stdout)
+        self.assertNotIn('FLAG is gone', res.stdout)
+        self.assertEqual(w.keys()[-2:], ['disable-start', 'disable-failed'])
+        self.assertTrue(os.path.exists(w.r.flag))
+        self.assertEqual((w.builds(), w.config_now()), ([], w.pre))
+        os.remove(os.path.join(w.scn, 'disable-nochange'))
+        rec = w.r.cmd('pass', ok=False)
+        self.assertIn('runner-updater: recover: nothing was disabled (FLAG present and no disable-done): the journal '
+                      'closes, no STOP\n', rec.stdout)
+        self.assertFalse(os.path.exists(w.u.window))
+        self.assertEqual((len(w.calls('runner-disable')), w.enables()), (1, []))
+        self.assertTrue(os.path.exists(w.r.flag))
+        self.assertEqual(w.config_now(), w.pre)
+
+    def test_control_a_time_out_with_flag_gone_keeps_the_drain_wording(self):
+        w = Win(self)
+        w.put('disable-fail')
+        res = w.run()
+        self.assertNotEqual(res.returncode, 0, res.stdout)
+        self.assertIn('runner-updater: STOP runner-disable failed (exit 1, above): FLAG is gone and runscaler may still '
+                      'drain; the window journal stays open: RECOVER ends it\n', res.stdout)
+        self.assertNotIn('it changed nothing', res.stdout)
+        self.assertFalse(os.path.exists(w.r.flag))
 
 
 class TestAfterDisable(unittest.TestCase):
