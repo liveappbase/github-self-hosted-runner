@@ -9,7 +9,8 @@ SHA256SUMS, and its binary is not the pinned one.
 release-check runs on a temporary repository that holds only its own copy and setup/downloads.manifest, so the rule's
 findings are read alone (the repository is RED from other rules: no LICENSE, no shim). The tarball and the SHA256SUMS
 are planted with --runscaler-tarball and --runscaler-sums: nothing is downloaded. The copy's RUNSCALER_SHA is set to
-the planted `runner` member's sha256, unless a cell plants another."""
+the planted `runner` member's sha256, unless a cell plants another. In the copy, the runscaler tarball's extraction runs
+through a stub that logs each call, then runs /usr/bin/tar: a cell sees whether the tarball was unpacked."""
 import hashlib
 import io
 import os
@@ -26,6 +27,7 @@ NAME = 'runner-darwin-arm64.tar.gz'
 URL = 'https://github.com/example-org/runscaler/releases/download/v0.0.0-x.1/' + NAME
 UPSTREAM = 'https://github.com/ysya/runscaler/releases/download/v0.22.1/' + NAME
 MEMBER = b'planted runscaler binary\n'
+TAR_X = '/usr/bin/tar -xzf $work/runscaler.tgz'   # the runscaler tarball's extraction in release-check
 
 
 def tarball(members):
@@ -62,6 +64,11 @@ class Rule(unittest.TestCase):
         m = re.findall(r'^RUNSCALER_SHA=([0-9a-f]{64})(?=[ \n])', text, re.M)
         self.assertEqual(len(m), 1, 'release-check has no single RUNSCALER_SHA= line')
         text = text.replace('\nRUNSCALER_SHA=%s' % m[0], '\nRUNSCALER_SHA=%s' % (pin or h(MEMBER)))
+        self.assertGreaterEqual(text.count(TAR_X), 1, 'release-check has no runscaler extraction: %r' % TAR_X)
+        self.tarlog = os.path.join(self.d, 'tar.log')
+        stub = write(os.path.join(self.d, 'tar-stub'), '#!/bin/zsh -f\nprint -r -- "$*" >> %s\nexec /usr/bin/tar "$@"\n'
+                     % self.tarlog, 0o755)
+        text = text.replace(TAR_X, stub + ' -xzf $work/runscaler.tgz')
         write(os.path.join(self.repo, 'tools', 'release-check'), text, 0o755)
         write(os.path.join(self.repo, 'setup', 'downloads.manifest'), '# planted\n' + ''.join(r + '\n' for r in rows))
         t, s = os.path.join(self.d, 'rs.tgz'), os.path.join(self.d, 'SHA256SUMS')
@@ -79,6 +86,12 @@ class Rule(unittest.TestCase):
         self.assertIn('release-check: checking ', r.stdout, r.stderr)   # it ran
         return [l for l in r.stdout.splitlines() if l.startswith('RED runscaler')]
 
+    def extractions(self):
+        if not os.path.exists(self.tarlog):
+            return 0
+        with open(self.tarlog) as f:
+            return len(f.read().splitlines())
+
     def one(self, reds, text):
         self.assertEqual(len(reds), 1, reds)
         self.assertIn(text, reds[0])
@@ -86,6 +99,7 @@ class Rule(unittest.TestCase):
     # the control: every part matches
     def test_control_a_matching_release_is_not_red(self):
         self.assertEqual(self.check(), [])
+        self.assertEqual(self.extractions(), 1)      # it reached the extraction (and the member's hash)
 
     def test_a_star_in_the_sums_line_is_read(self):
         self.assertEqual(self.check(sums='%s *%s\n' % (h(self.tgz), NAME)), [])
@@ -124,6 +138,7 @@ class Rule(unittest.TestCase):
                           sums='%s  %s\n' % (h(self.tgz), NAME))
         self.one(reds, 'the runscaler tarball is not the manifest\'s (sha256 %s…): RUNSCALER_SHA not checked'
                  % h(other)[:12])
+        self.assertEqual(self.extractions(), 0)      # code review r1 (Codex 8): never unpacked
 
     def test_a_tarball_without_the_member_is_red(self):
         self.one(self.check(tgz=tarball([('LICENSE', b'MIT\n'), ('NOTICE', b'x\n')])),
