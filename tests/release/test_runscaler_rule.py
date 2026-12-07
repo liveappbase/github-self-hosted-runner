@@ -51,7 +51,8 @@ class Rule(unittest.TestCase):
         self.repo = os.path.join(self.d, 'repo')
         self.tgz = tarball([('LICENSE', b'MIT\n'), ('NOTICE', b'modified\n'), ('runner', MEMBER)])
 
-    def check(self, row=None, tgz=None, sums=None, pin=None, rows=None, paths=None):
+    def check(self, row=None, tgz=None, sums=None, pin=None, rows=None, paths=None,
+              runner_start='RUNNER=/Users/ci/bin/runner\n'):
         """Run the copy on a manifest with ROWS (default: the one runscaler ROW, default: URL with the planted
         tarball's digest); tgz and sums are the planted files' bytes; pin is the copy's RUNSCALER_SHA. -> its RED
         runscaler lines, after the proof that it ran."""
@@ -71,6 +72,8 @@ class Rule(unittest.TestCase):
         text = text.replace(TAR_X, stub + ' -xzf $work/runscaler.tgz')
         write(os.path.join(self.repo, 'tools', 'release-check'), text, 0o755)
         write(os.path.join(self.repo, 'setup', 'downloads.manifest'), '# planted\n' + ''.join(r + '\n' for r in rows))
+        if runner_start is not None:   # the runscaler row's DEST is runner-start's RUNNER (data: read, never run)
+            write(os.path.join(self.repo, 'bin', 'runner-start'), '#!/bin/zsh -f\n' + runner_start)
         t, s = os.path.join(self.d, 'rs.tgz'), os.path.join(self.d, 'SHA256SUMS')
         with open(t, 'wb') as f:
             f.write(tgz)
@@ -169,6 +172,12 @@ class Rule(unittest.TestCase):
         self.one(self.check(rows=[row, other]),
                  'setup/downloads.manifest has 1 other line whose DEST is /Users/ci/bin/runner (only the runscaler '
                  'row may write it)')
+
+    def test_no_single_runner_line_in_runner_start_is_red(self):
+        for text in (None, '', 'RUNNER=/Users/ci/bin/runner\nRUNNER=/Users/ci/bin/other\n'):
+            with self.subTest(runner_start=text):
+                self.one(self.check(runner_start=text),
+                         "bin/runner-start has no single RUNNER= line: the runscaler row's DEST is not checked")
 
     def test_control_the_real_manifests_other_rows_are_not_red(self):
         # the real manifest, its runscaler row's URL and digest swapped for the planted release (KIND and DEST kept)
