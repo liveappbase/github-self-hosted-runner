@@ -15,7 +15,8 @@ EVERY FAILURE CHANGES NOTHING (code review r1: Codex 4, 5, 7; Opus P3-1, P3-2): 
 cannot be removed, lsof fails or lists nothing, the record cannot be written, RUNNER is gone) and a lockf failure leave
 FLAG as it was at entry (put back only when it was there at entry) and send no SIGTERM; each prints its reason, then
 `runner-disable: nothing changed; no SIGTERM sent` as its LAST line, and exits 1 at once (no wait). FLAG that cannot be
-put back is said instead of that line. Each fault is injected against a live (stub) runscaler, with a control where
+put back is said instead of that line: runscaler was NOT signalled and still runs, run runner-disable again (code
+review r2 P3-1). Each fault is injected against a live (stub) runscaler, with a control where
 FLAG was absent at entry, and a normal retry after the fault clears sends exactly one SIGTERM. The control that comes
 out the other way: the drain wait's time-out still exits 1 with FLAG gone.
 
@@ -38,6 +39,8 @@ NONE = 'runner-disable: no runscaler running'
 NOLOCK = 'runner-disable: cannot lock sigterm.lock'
 NOCHANGE = 'runner-disable: nothing changed; no SIGTERM sent'
 DONE = 'runner-disable: disabled; the lock is free'
+UNSIGNALLED = ('runner-disable: runscaler NOT signalled and still runs; FLAG is absent: fix the fault, then run '
+               'runner-disable again')
 
 
 class Rig:
@@ -316,12 +319,16 @@ class TestEveryFailureChangesNothing(unittest.TestCase):
         r.put('flagdir-ro')
         rc, out, _ = r.run()
         self.assertEqual(rc, 1, out)
-        self.assertEqual(out, ['runner-disable: lsof failed: cannot tell whether runscaler runs',
-                               'runner-disable: cannot put %s back: FLAG is absent, so CI stays off; no SIGTERM sent'
-                               % r.flag])
+        # review r2 P3-1: runscaler was NOT signalled and still takes jobs, so the last line says that and names the
+        # retry (the record makes a retry send the one SIGTERM); never "CI stays off" (no drain runs)
+        self.assertEqual(out, ['runner-disable: lsof failed: cannot tell whether runscaler runs', UNSIGNALLED])
         self.assertNotIn(NOCHANGE, out)
+        self.assertFalse(any('CI stays off' in l for l in out), out)
         self.assertFalse(os.path.exists(r.flag))
         self.assertEqual((r.kills(), r.sb.calls('runner-lock-free')), ([], []))
+        r.clear('lsof-fail')                             # the fault fixed: runner-disable again sends the one SIGTERM
+        os.chmod(r.flagdir, 0o755)
+        self.retry_signals_once(r)
 
     # F3: FLAG cannot be removed
     def test_flag_that_cannot_be_removed_is_a_failure_never_success(self):
