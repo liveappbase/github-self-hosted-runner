@@ -10,7 +10,9 @@ each file's `# ` header cites the source lines (file:line at the v0.22.0 tag); s
 the real v0.22.0 outputs as *-v022* beside them.
 
 The other fixtures in fixtures/validate/ are real outputs of runscaler (darwin-arm64), made by the LIVE cell below
-with no network. From v0.22.0 and the pinned v0.22.1 (they print the same bytes): api-only-real-v022.txt (the
+with no network. From v0.22.0 and v0.22.1, the pin before v0.23.0-liveapp.2 (they print the same bytes; the pinned
+v0.23.0-liveapp.2 has not made them: its validate prints for these two configs read unchanged in its source, and
+the live cell, when run, runs the pinned binary on them): api-only-real-v022.txt (the
 GitHub API part fails: the proxy closes each connection) and non-api-real-v022.txt (the same config with
 `runner-image = ""`), on config/config.toml.example with neutral names and its log-file pin on the sandbox's
 runner.log. From v0.12.0 and v0.9.5, the pins before (kept for a
@@ -86,7 +88,7 @@ class TestClasses(unittest.TestCase):
         self.assertEqual(self.r.cls(1, fixture('non-api-real.txt')), 'NON-API')
 
     def test_real_v012_api_failure_is_api_only(self):
-        # runscaler 0.12.0 (the pin before v0.22.1: a way back): its log records in the 5-wide level column (INFO,
+        # runscaler 0.12.0 (the pin before v0.22.1): its log records in the 5-wide level column (INFO,
         # ERROR) are ignored as well
         self.assertEqual(self.r.cls(1, fixture('api-only-real-v012.txt')), 'API-ONLY')
 
@@ -94,7 +96,7 @@ class TestClasses(unittest.TestCase):
         self.assertEqual(self.r.cls(1, fixture('non-api-real-v012.txt')), 'NON-API')
 
     def test_real_v022_api_failure_is_api_only(self):
-        # the pinned runscaler 0.22.1 (as 0.22.0): its API line is a fixed category (safeAPIError,
+        # runscaler 0.22.1 (as 0.22.0) made this fixture: its API line is a fixed category (safeAPIError,
         # cmd/runner/scaleset.go:87-121)
         self.assertEqual(self.r.cls(1, fixture('api-only-real-v022.txt')), 'API-ONLY')
 
