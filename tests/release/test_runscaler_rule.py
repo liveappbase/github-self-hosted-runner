@@ -137,6 +137,40 @@ class Rule(unittest.TestCase):
         row = 'file %s %s runner /Users/ci/bin/runner' % (URL, h(self.tgz))
         self.one(self.check(rows=[row, row]), 'setup/downloads.manifest has 2 runscaler lines (MEMBER runner), want 1')
 
+    # code review r1 (Codex 1): the gate checks what install will RUN. The row's KIND is `file` (install puts the one
+    # member at DEST) and its DEST is /Users/ci/bin/runner (what runner-start runs), and no other row writes there
+    def test_a_runscaler_row_of_kind_dir_is_red(self):
+        self.one(self.check(row='dir %s %s runner /Users/ci/bin/runner' % (URL, h(self.tgz))),
+                 "the runscaler row's KIND is 'dir', want 'file' (install puts the one member at its DEST)")
+
+    def test_a_runscaler_row_with_another_dest_is_red(self):
+        self.one(self.check(row='file %s %s runner /Users/ci/bin/runner-next' % (URL, h(self.tgz))),
+                 "the runscaler row's DEST is '/Users/ci/bin/runner-next', want /Users/ci/bin/runner (what "
+                 "runner-start runs)")
+
+    def test_a_second_row_with_the_runner_dest_is_red(self):
+        row = 'file %s %s runner /Users/ci/bin/runner' % (URL, h(self.tgz))
+        other = 'file %s %s softnet /Users/ci/bin/runner' % (URL.replace('runscaler', 'other'), '2' * 64)
+        self.one(self.check(rows=[row, other]),
+                 'setup/downloads.manifest has 1 other line whose DEST is /Users/ci/bin/runner (only the runscaler '
+                 'row may write it)')
+
+    def test_control_the_real_manifests_other_rows_are_not_red(self):
+        # the real manifest, its runscaler row's URL and digest swapped for the planted release (KIND and DEST kept)
+        with open(os.path.join(REPO, 'setup', 'downloads.manifest')) as f:
+            lines = f.read().splitlines()
+        rows, n = [], 0
+        for l in lines:
+            w = l.split()
+            if len(w) == 5 and w[3] == 'runner':
+                n += 1
+                self.assertEqual((w[0], w[4]), ('file', '/Users/ci/bin/runner'), l)
+                l = ' '.join([w[0], URL, h(self.tgz), w[3], w[4]])
+            rows.append(l)
+        self.assertEqual(n, 1)
+        self.assertGreater(len([l for l in rows if l and not l.startswith('#')]), 1)   # the other rows are there
+        self.assertEqual(self.check(rows=rows), [])
+
     def test_unreadable_planted_files_are_red_never_green(self):
         t, s = os.path.join(self.d, 'absent.tgz'), os.path.join(self.d, 'absent')
         self.assertEqual(self.check(paths=(t, s)),
