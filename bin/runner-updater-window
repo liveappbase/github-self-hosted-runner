@@ -1180,7 +1180,7 @@ ru_window() {
   ru_w_read_from
   if [[ $mode == now ]]; then
     idle=skipped
-    print -r -- "runner-updater: switch-now $fam: no idle pair: runner-disable drains every set now, and a drain stops the jobs still running at its end"
+    print -r -- "runner-updater: switch-now $fam: no idle pair: runner-disable drains every set now: running jobs get up to the drain-timeout to finish, and the jobs still running then are stopped"
   else
     ru_w_idle
     rc=$?
