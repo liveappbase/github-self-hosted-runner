@@ -11,6 +11,14 @@ one SIGTERM; a lockf failure exits 1 at once and changes nothing (FLAG stays), a
 lock`; `no runscaler running` only when lsof lists no runscaler process; a record that cannot be written sends no
 SIGTERM. The TZ cell runs the REAL /bin/ps on a live child under two zones.
 
+EVERY FAILURE CHANGES NOTHING (code review r1: Codex 4, 5, 7; Opus P3-1, P3-2): a failure of the locked part (FLAG
+cannot be removed, lsof fails or lists nothing, the record cannot be written, RUNNER is gone) and a lockf failure leave
+FLAG as it was at entry (put back only when it was there at entry) and send no SIGTERM; each prints its reason, then
+`runner-disable: nothing changed; no SIGTERM sent` as its LAST line, and exits 1 at once (no wait). FLAG that cannot be
+put back is said instead of that line. Each fault is injected against a live (stub) runscaler, with a control where
+FLAG was absent at entry, and a normal retry after the fault clears sends exactly one SIGTERM. The control that comes
+out the other way: the drain wait's time-out still exits 1 with FLAG gone.
+
 A copy runs with every host path rewritten: FLAG, RUNNER (a file in the sandbox; lsof's stub lists its device and
 inode for the cell's pids), runner-lock-free (a stub: free), the record and the lock (the sandbox), lsof, ps and kill
 (stubs that log), and lockf (a stub that logs its call and runs the real lockf).
@@ -28,23 +36,29 @@ SIGTERM = 'runner-disable: SIGTERM runscaler pid %s'
 ALREADY = 'runner-disable: SIGTERM already sent to runscaler pid %s; waiting for the drain'
 NONE = 'runner-disable: no runscaler running'
 NOLOCK = 'runner-disable: cannot lock sigterm.lock'
+NOCHANGE = 'runner-disable: nothing changed; no SIGTERM sent'
+DONE = 'runner-disable: disabled; the lock is free'
 
 
 class Rig:
-    def __init__(self, test, real_ps=False, sent_dir=None):
+    def __init__(self, test, real_ps=False, sent_dir=None, wait_s=None):
         sb = self.sb = Sandbox(test)
         self.test = test
         self.fake = sb.mkdir('fake')
         self.scn = sb.mkdir('scenario')
         self.home = sb.mkdir('mac-runner')
-        self.flag = sb.write(sb.path('enabled'), '')
+        self.flagdir = sb.mkdir('cfg')
+        self.flag = sb.write(os.path.join(self.flagdir, 'enabled'), '')
+        test.addCleanup(os.chmod, self.flagdir, 0o755)
         self.runner = sb.write(sb.path('bin', 'runner'), 'planted runscaler\n', 0o755)
         self.sent = os.path.join(sent_dir or self.home, 'sigterm.sent')
         self.lock = os.path.join(self.home, 'sigterm.lock')
         st = os.stat(self.runner)
         self.dev, self.ino = '0x%x' % st.st_dev, st.st_ino
         self.pids([])
-        sb.stub('lsof', '[[ -f %(s)s/lsof-fail ]] && exit 1; /bin/cat %(s)s/lsof' % {'s': self.scn}, folder=self.fake)
+        # lsof: lsof-fail fails it (with flagdir-ro, FLAG's folder becomes read-only first: FLAG cannot be put back)
+        sb.stub('lsof', '[[ -f %(s)s/lsof-fail ]] && { [[ -f %(s)s/flagdir-ro ]] && /bin/chmod 555 %(f)s; exit 1 }\n'
+                        '/bin/cat %(s)s/lsof' % {'s': self.scn, 'f': self.flagdir}, folder=self.fake)
         # ps: the scenario's lstart text for the pid (no file: ps fails); with scenario/block it waits for
         # scenario/release first (the concurrent cell)
         sb.stub('ps', '[[ $1 == -o && $2 == lstart= && $3 == -p ]] || exit 9\n'
@@ -54,7 +68,7 @@ class Rig:
         sb.stub('kill', '[[ -f %(r)s ]] && /usr/bin/grep -q "^$2 " %(r)s && print -r -- "recorded $2" >> %(l)s'
                 % {'r': self.sent, 'l': sb.path('logs', 'kill-recorded.log')}, folder=self.fake)
         sb.stub('lockf', '[[ -f %s/lockf-fail ]] && exit 73\nexec /usr/bin/lockf "$@"' % self.scn, folder=self.fake)
-        sb.stub('runner-lock-free', 'print -r -- free', folder=self.fake)
+        sb.stub('runner-lock-free', '[[ -f %s/held ]] && print -r -- held || print -r -- free' % self.scn, folder=self.fake)
         rewrites = [('FLAG=/Users/ci/.config/runner/enabled', 'FLAG=' + self.flag),
                     ('RUNNER=/Users/ci/bin/runner', 'RUNNER=' + self.runner),
                     ('LOCKFREE=/Users/ci/bin/runner-lock-free', 'LOCKFREE=' + os.path.join(self.fake, 'runner-lock-free')),
@@ -63,6 +77,8 @@ class Rig:
                     ('LOCKF=/usr/bin/lockf', 'LOCKF=' + os.path.join(self.fake, 'lockf')),
                     ('/usr/sbin/lsof', os.path.join(self.fake, 'lsof')),
                     ('kill -TERM $p', os.path.join(self.fake, 'kill') + ' -TERM $p')]
+        if wait_s is not None:
+            rewrites.append(('WAIT_S=3700', 'WAIT_S=%d' % wait_s))
         if not real_ps:
             rewrites.append(('/bin/ps', os.path.join(self.fake, 'ps')))
         self.script = sb.copy_script(SCRIPT, rewrites, allow=['the holder of /tmp/runner.lock'])
@@ -89,6 +105,12 @@ class Rig:
 
     def kills(self):
         return self.sb.calls('kill')
+
+    def put(self, name):
+        self.sb.write(os.path.join(self.scn, name), '')
+
+    def clear(self, name):
+        os.remove(os.path.join(self.scn, name))
 
 
 class TestOneSigterm(unittest.TestCase):
@@ -192,13 +214,12 @@ class TestOneSigterm(unittest.TestCase):
         self.assertIn('runner-disable: lsof failed: cannot tell whether runscaler runs', out)
 
     def test_a_record_that_cannot_be_written_sends_no_sigterm(self):
-        sb_missing = '/nonexistent-runner-disable-dir'
-        r = Rig(self, sent_dir=sb_missing)
+        r = Rig(self, sent_dir='/nonexistent-runner-disable-dir')
         r.pids([4242])
         r.ps(4242, START)
         rc, out, _ = r.run()
         self.assertEqual((rc, r.kills()), (1, []), out)
-        self.assertIn('runner-disable: cannot write the record sigterm.sent: no SIGTERM sent', out)
+        self.assertEqual(out, ['runner-disable: cannot write the record sigterm.sent', NOCHANGE])
 
 
 class TestTheLock(unittest.TestCase):
@@ -208,7 +229,7 @@ class TestTheLock(unittest.TestCase):
         r.ps(4242, START)
         r.sb.write(os.path.join(r.scn, 'lockf-fail'), '')
         rc, out, _ = r.run()
-        self.assertEqual((rc, out), (1, [NOLOCK]))
+        self.assertEqual((rc, out), (1, [NOLOCK, NOCHANGE]))
         self.assertTrue(os.path.exists(r.flag))          # the lock comes before FLAG's removal
         self.assertEqual(r.sb.calls('lsof'), [])
         self.assertEqual(r.sb.calls('runner-lock-free'), [])   # no wait
@@ -219,7 +240,8 @@ class TestTheLock(unittest.TestCase):
         os.remove(r.runner)
         rc, out, _ = r.run()
         self.assertEqual(rc, 1, out)
-        self.assertEqual(out, ['runner-disable: no %s' % r.runner])
+        self.assertEqual(out, ['runner-disable: no %s' % r.runner, NOCHANGE])
+        self.assertTrue(os.path.exists(r.flag))         # put back: it was there at entry
         self.assertEqual(len(r.sb.calls('lockf')), 1)   # lockf ran, and took the lock
 
     def test_two_concurrent_runs_send_one_sigterm(self):
@@ -238,6 +260,120 @@ class TestTheLock(unittest.TestCase):
         self.assertEqual((a.returncode, b.returncode), (0, 0), outs)
         self.assertEqual(r.kills(), [['-TERM', '4242']], outs)
         self.assertEqual(sorted(l for l in outs if '4242' in l), [ALREADY % 4242, SIGTERM % 4242])
+
+
+class TestEveryFailureChangesNothing(unittest.TestCase):
+    """A failure of the locked part: FLAG as at entry, no SIGTERM, the reason, then NOCHANGE last, exit 1 at once."""
+
+    def live(self, **kw):
+        r = Rig(self, **kw)
+        r.pids([4242])
+        r.ps(4242, START)            # a live runscaler, pid 4242
+        return r
+
+    def failed(self, r, reason, flag):
+        rc, out, _ = r.run()
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(out, [reason, NOCHANGE])
+        self.assertEqual(r.kills(), [])
+        self.assertEqual(os.path.exists(r.flag), flag, 'FLAG is not as it was at entry')
+        self.assertEqual(r.sb.calls('runner-lock-free'), [])    # at once: no wait
+        return out
+
+    def retry_signals_once(self, r, flag_after=False):
+        rc, out, _ = r.run()
+        self.assertEqual((rc, out[-1]), (0, DONE), out)
+        self.assertEqual(r.kills(), [['-TERM', '4242']])
+        self.assertEqual(r.read_record(), '4242 %s\n' % START)
+        self.assertEqual(os.path.exists(r.flag), flag_after)
+
+    # F2: lsof fails or lists nothing
+    def test_lsof_fails_flag_back_no_sigterm_no_wait_then_a_retry_signals_once(self):
+        r = self.live()
+        r.put('lsof-fail')
+        self.failed(r, 'runner-disable: lsof failed: cannot tell whether runscaler runs', True)
+        r.clear('lsof-fail')
+        self.retry_signals_once(r)
+
+    def test_lsof_lists_nothing_is_the_same_failure(self):
+        r = self.live()
+        r.pids([])
+        self.failed(r, 'runner-disable: lsof failed: cannot tell whether runscaler runs', True)
+        r.pids([4242])
+        self.retry_signals_once(r)
+
+    def test_control_lsof_fails_with_flag_absent_at_entry_flag_stays_absent(self):
+        r = self.live()
+        os.remove(r.flag)
+        r.put('lsof-fail')
+        self.failed(r, 'runner-disable: lsof failed: cannot tell whether runscaler runs', False)
+        r.clear('lsof-fail')
+        self.retry_signals_once(r)
+
+    def test_flag_that_cannot_be_put_back_is_said_not_nothing_changed(self):
+        r = self.live()
+        r.put('lsof-fail')
+        r.put('flagdir-ro')
+        rc, out, _ = r.run()
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(out, ['runner-disable: lsof failed: cannot tell whether runscaler runs',
+                               'runner-disable: cannot put %s back: FLAG is absent, so CI stays off; no SIGTERM sent'
+                               % r.flag])
+        self.assertNotIn(NOCHANGE, out)
+        self.assertFalse(os.path.exists(r.flag))
+        self.assertEqual((r.kills(), r.sb.calls('runner-lock-free')), ([], []))
+
+    # F3: FLAG cannot be removed
+    def test_flag_that_cannot_be_removed_is_a_failure_never_success(self):
+        r = self.live()
+        os.chmod(r.flagdir, 0o555)
+        out = self.failed(r, 'runner-disable: cannot remove %s: FLAG is present, so CI stays on' % r.flag, True)
+        self.assertNotIn(DONE, out)
+        self.assertEqual(r.sb.calls('lsof'), [])
+        os.chmod(r.flagdir, 0o755)
+        self.retry_signals_once(r)
+
+    def test_flag_that_cannot_be_removed_with_no_runscaler_is_a_failure(self):
+        # Codex 4's shape: the lock free (no runscaler): before the fix this said `disabled; the lock is free`
+        r = Rig(self)
+        r.pids([], others=[999])
+        os.chmod(r.flagdir, 0o555)
+        self.failed(r, 'runner-disable: cannot remove %s: FLAG is present, so CI stays on' % r.flag, True)
+
+    # F4: the record cannot be written
+    def test_record_that_cannot_be_written_puts_flag_back_then_a_retry_signals_once(self):
+        missing = os.path.join(tempfile_root(self), 'record-folder')
+        r = self.live(sent_dir=missing)
+        self.failed(r, 'runner-disable: cannot write the record sigterm.sent', True)
+        os.mkdir(missing)
+        self.retry_signals_once(r)
+
+    def test_control_record_failure_with_flag_absent_at_entry_flag_stays_absent(self):
+        missing = os.path.join(tempfile_root(self), 'record-folder')
+        r = self.live(sent_dir=missing)
+        os.remove(r.flag)
+        self.failed(r, 'runner-disable: cannot write the record sigterm.sent', False)
+        os.mkdir(missing)
+        self.retry_signals_once(r)
+
+    # the control that comes out the other way: the drain wait's time-out leaves FLAG gone, after its one SIGTERM
+    def test_control_the_drain_time_out_is_the_one_exit_1_with_flag_gone(self):
+        r = self.live(wait_s=0)
+        r.put('held')
+        rc, out, _ = r.run()
+        self.assertEqual((rc, out[-1]), (1, 'runner-disable: still held after 0s'), out)
+        self.assertNotIn(NOCHANGE, out)
+        self.assertFalse(os.path.exists(r.flag))
+        self.assertEqual(r.kills(), [['-TERM', '4242']])
+
+
+def tempfile_root(test):
+    """a new empty folder for one cell, removed after it"""
+    import shutil
+    import tempfile
+    d = os.path.realpath(tempfile.mkdtemp(prefix='rd-'))
+    test.addCleanup(shutil.rmtree, d, True)
+    return d
 
 
 class TestTheZone(unittest.TestCase):

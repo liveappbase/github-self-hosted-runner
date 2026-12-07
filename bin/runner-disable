@@ -9,10 +9,18 @@
 # only waits. FLAG's removal, the lsof read and the read-check-write-kill run under SIGLOCK (`lockf -k`), so two runs
 # at once cannot both signal; the wait does not. A pid whose ps fails (it exited) is neither recorded nor signalled. A
 # record line that does not parse counts as absent; the rewrite (a temporary file in SENT's folder, then mv) keeps
-# every line that parses. A record it cannot write: no SIGTERM, exit 1. lockf failing: exit 1 at once, FLAG unchanged.
-# Its lines: `SIGTERM runscaler pid P`, `SIGTERM already sent to runscaler pid P; waiting for the drain`,
-# `no runscaler running` (lsof listed no process of RUNNER) and `cannot lock sigterm.lock` (only when lockf fails),
-# each after `runner-disable: `. The --locked argument is the locked part, which only the lockf line below runs.
+# every line that parses.
+# EVERY FAILURE BEFORE THE WAIT CHANGES NOTHING: lockf fails (`cannot lock sigterm.lock`), FLAG cannot be removed,
+# RUNNER is gone, lsof fails or lists nothing (`lsof failed: …`), or the record cannot be written. Then FLAG is as it
+# was at entry (put back only when it was there at entry: a run that found CI off never turns it on), no SIGTERM is
+# sent, the reason line is followed by `nothing changed; no SIGTERM sent` as the LAST line, and the exit is 1 at once.
+# When FLAG cannot be put back, the last line says so instead (`cannot put FLAG back: FLAG is absent, …`).
+# Exit 0: the last line is `disabled; the lock is free`. Exit 1 with FLAG gone: only the drain wait's time-out
+# (`still held after 3700s`; a SIGTERM was sent, or was sent before). `the locked part failed (exit N)`: the locked
+# part itself crashed, and FLAG's state is not known: read it.
+# Its other lines: `SIGTERM runscaler pid P`, `SIGTERM already sent to runscaler pid P; waiting for the drain`,
+# `no runscaler running` (lsof listed processes, none of RUNNER), `waiting for runscaler to drain (Ns)`, each after
+# `runner-disable: `. The --locked argument is the locked part, which only the lockf line below runs.
 FLAG=/Users/ci/.config/runner/enabled
 RUNNER=/Users/ci/bin/runner
 LOCKFREE=/Users/ci/bin/runner-lock-free
@@ -20,14 +28,27 @@ LOCKF=/usr/bin/lockf
 SENT=/Users/ci/mac-runner/sigterm.sent
 SIGLOCK=/Users/ci/mac-runner/sigterm.lock
 WAIT_S=3700
+NOCHANGE='runner-disable: nothing changed; no SIGTERM sent'
 export LC_ALL=C
 
 if [[ ${1-} == --locked ]]; then
-  /bin/rm -f $FLAG
-  id=($(/usr/bin/stat -f '%d %i' $RUNNER)) || { print -r -- "runner-disable: no $RUNNER"; exit 3 }
+  had=0
+  [[ -e $FLAG ]] && had=1
+  fail() {   # WHY: FLAG as it was at entry, no SIGTERM; NOCHANGE last (or FLAG that cannot be put back); exit 3
+    print -r -- "runner-disable: $1"
+    if (( had )) && [[ ! -e $FLAG ]] && ! { ( umask 077; : > $FLAG ) 2>/dev/null && [[ -e $FLAG ]] }; then
+      print -r -- "runner-disable: cannot put $FLAG back: FLAG is absent, so CI stays off; no SIGTERM sent"
+    else
+      print -r -- $NOCHANGE
+    fi
+    exit 3
+  }
+  /bin/rm -f $FLAG 2>/dev/null
+  [[ ! -e $FLAG ]] || fail "cannot remove $FLAG: FLAG is present, so CI stays on"
+  id=($(/usr/bin/stat -f '%d %i' $RUNNER)) || fail "no $RUNNER"
   dev=$(printf '0x%x' $id[1])
   maps=$(/usr/sbin/lsof -n -P -a -u $(id -u) -d txt -F pDi 2>/dev/null) && [[ -n $maps ]] \
-    || { print -r -- "runner-disable: lsof failed: cannot tell whether runscaler runs"; exit 0 }
+    || fail "lsof failed: cannot tell whether runscaler runs"
   pids=() p= d=
   for l in ${(f)maps}; do
     case $l in (p*) p=${l#p} ;; (D*) d=${l#D} ;; (i*) [[ $d == $dev && ${l#i} == $id[2] ]] && pids+=($p) ;; esac
@@ -57,7 +78,7 @@ if [[ ${1-} == --locked ]]; then
     lines+=($new)
     tmp=$(/usr/bin/mktemp $SENT.XXXXXX 2>/dev/null) \
       && { if (( ${#lines} )); then print -rl -- $lines; fi } > $tmp && /bin/mv -f $tmp $SENT \
-      || { [[ -n $tmp ]] && /bin/rm -f $tmp; print -r -- "runner-disable: cannot write the record ${SENT:t}: no SIGTERM sent"; exit 3 }
+      || { [[ -n $tmp ]] && /bin/rm -f $tmp; fail "cannot write the record ${SENT:t}" }
   fi
   for p in $sig; do kill -TERM $p && print -r -- "runner-disable: SIGTERM runscaler pid $p"; done
   exit 0
@@ -68,7 +89,7 @@ rc=$?
 case $rc in
   (0) ;;
   (3) exit 1 ;;
-  (64|69|71|73|75) print -r -- "runner-disable: cannot lock ${SIGLOCK:t}"; exit 1 ;;
+  (64|69|71|73|75) print -rl -- "runner-disable: cannot lock ${SIGLOCK:t}" $NOCHANGE; exit 1 ;;
   (*) print -r -- "runner-disable: the locked part failed (exit $rc)"; exit 1 ;;
 esac
 n=0
