@@ -14,10 +14,12 @@
 # RUNNER is gone, lsof fails or lists nothing (`lsof failed: …`), or the record cannot be written. Then FLAG is as it
 # was at entry (put back only when it was there at entry: a run that found CI off never turns it on), no SIGTERM is
 # sent, the reason line is followed by `nothing changed; no SIGTERM sent` as the LAST line, and the exit is 1 at once.
-# When FLAG cannot be put back, the last line says so instead (`cannot put FLAG back: FLAG is absent, …`).
-# Exit 0: the last line is `disabled; the lock is free`. Exit 1 with FLAG gone: only the drain wait's time-out
-# (`still held after 3700s`; a SIGTERM was sent, or was sent before). `the locked part failed (exit N)`: the locked
-# part itself crashed, and FLAG's state is not known: read it.
+# When FLAG cannot be put back, the last line is instead `runscaler NOT signalled and still runs; FLAG is absent: fix
+# the fault, then run runner-disable again` (no drain runs and the lock never frees; the record makes that retry send
+# the one SIGTERM). Exit 0: the last line is `disabled; the lock is free`. Exit 1 with FLAG gone: two ends, that line
+# and the drain wait's time-out (`still held after 3700s`; a SIGTERM was sent, or was sent before); only the time-out
+# means a drain runs. `the locked part failed (exit N)`: the locked part itself crashed, and FLAG's state is not
+# known: read it.
 # Its other lines: `SIGTERM runscaler pid P`, `SIGTERM already sent to runscaler pid P; waiting for the drain`,
 # `no runscaler running` (lsof listed processes, none of RUNNER), `waiting for runscaler to drain (Ns)`, each after
 # `runner-disable: `. The --locked argument is the locked part, which only the lockf line below runs.
@@ -37,7 +39,7 @@ if [[ ${1-} == --locked ]]; then
   fail() {   # WHY: FLAG as it was at entry, no SIGTERM; NOCHANGE last (or FLAG that cannot be put back); exit 3
     print -r -- "runner-disable: $1"
     if (( had )) && [[ ! -e $FLAG ]] && ! { ( umask 077; : > $FLAG ) 2>/dev/null && [[ -e $FLAG ]] }; then
-      print -r -- "runner-disable: cannot put $FLAG back: FLAG is absent, so CI stays off; no SIGTERM sent"
+      print -r -- "runner-disable: runscaler NOT signalled and still runs; FLAG is absent: fix the fault, then run runner-disable again"
     else
       print -r -- $NOCHANGE
     fi
