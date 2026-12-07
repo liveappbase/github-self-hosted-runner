@@ -5,7 +5,8 @@ The rig is test_runner_updater's (every path constant rewritten into a sandbox; 
 a fake host. FLAG is a file. runner-disable (a stub in the release's bin/) removes it and takes runscaler out of the ps
 output (scn/keep-proc.N: its call N leaves it there), and its call N appends scn/drain.N to runner.log (the stopped
 runscaler's last records); scn/disable-fail: it removes FLAG and times out; scn/disable-nochange: it fails BEFORE it
-removes FLAG, with runner-disable's `nothing changed; no SIGTERM sent` last line; runner-enable writes it (scn/no-flag.N: not) and puts a runscaler started NOW into the ps
+removes FLAG, with runner-disable's `nothing changed; no SIGTERM sent` last line; scn/disable-unsig: it removes FLAG
+and fails with runner-disable's FLAG-not-put-back last line (runscaler NOT signalled); runner-enable writes it (scn/no-flag.N: not) and puts a runscaler started NOW into the ps
 output (launchd's start), sources scn/enable-hook.N, refuses with scn/enable-refuse.N's text (empty: the stamp's), and
 records the config's mtime and sha as it is called; its --check passes. runner-start validate answers from a scenario
 (scn/validate-prehook.N runs before it reads the config, scn/validate-hook.N after). golden-build
@@ -45,6 +46,15 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def stop_lines(out):
+    """the window's STOP lines in OUT"""
+    return [l for l in out.splitlines() if l.startswith('runner-updater: STOP')]
+
+
+UNSIG = ('runner-disable: runscaler NOT signalled and still runs; FLAG is absent: fix the fault, then run runner-disable '
+         'again')
+
+
 def today():
     return time.strftime('%Y%m%d', time.gmtime())
 
@@ -53,6 +63,7 @@ DISABLE = '''F=%(flag)s PSD=%(psd)s S=%(scn)s LOG=%(log)s
 n=$(( $(/bin/cat $S/disable.n 2>/dev/null || print 0) + 1 )); print -r -- $n > $S/disable.n
 [[ -f $S/disable-nochange ]] && { print -rl -- "runner-disable: cannot lock sigterm.lock" "runner-disable: nothing changed; no SIGTERM sent"; exit 1 }
 /bin/rm -f $F
+[[ -f $S/disable-unsig ]] && { print -rl -- "runner-disable: lsof failed: cannot tell whether runscaler runs" "%(unsig)s"; exit 1 }
 [[ -f $S/disable-hook.$n ]] && source $S/disable-hook.$n
 [[ -f $S/disable-fail ]] && { print -r -- "runner-disable: still held after 3700s"; exit 1 }
 [[ -f $S/drain.$n ]] && /bin/cat $S/drain.$n >> $LOG          # the stopped runscaler's last records, as it drains
@@ -181,7 +192,7 @@ class Win:
         sb.copy_script('bin/validate-class', [])
         sb.copy_script('bin/runner-journal', [KILL_AT])           # the real one, with the kill hook (RU_KILL_AT)
         v = {'flag': r.flag, 'psd': r.psd, 'scn': self.scn, 'config': r.config, 'runner': r.runner, 'sha': SHA0, 'v': V0,
-             'pin': self.pin, 'vms': self.vms, 'log': r.runlog}
+             'pin': self.pin, 'vms': self.vms, 'log': r.runlog, 'unsig': UNSIG}
         sb.stub('runner-disable', DISABLE % v, folder=self.tools)
         sb.stub('runner-enable', ENABLE % v, folder=self.tools)
         sb.stub('runner-start', START % v, folder=self.tools)
@@ -668,6 +679,25 @@ class TestRunnerDisableFails(unittest.TestCase):
         self.assertEqual((len(w.calls('runner-disable')), w.enables()), (1, []))
         self.assertTrue(os.path.exists(w.r.flag))
         self.assertEqual(w.config_now(), w.pre)
+
+    def test_a_failure_that_signalled_nothing_with_flag_gone_names_the_retry_not_a_drain(self):
+        # code review r2 P3-1: FLAG removed and not put back, runscaler NOT signalled (runner-disable's last line): no
+        # drain runs and the lock never frees, so the STOP names the retry (fix the fault, runner-disable again)
+        w = Win(self)
+        w.put('disable-unsig')
+        res = w.run()
+        self.assertNotEqual(res.returncode, 0, res.stdout)
+        self.assertIn('runner-updater: STOP runner-disable failed (exit 1, above): runscaler was NOT signalled and still '
+                      'runs, and FLAG is absent: fix the fault, then run `%s/runner-disable` again (it sends the one '
+                      'SIGTERM); the window journal stays open: after that, RECOVER ends it\n' % w.sb.path('cibin'),
+                      res.stdout)
+        st = stop_lines(res.stdout)
+        self.assertEqual(len(st), 1, res.stdout)
+        self.assertNotIn('drain', st[0])
+        self.assertNotIn('CI IS OFF', st[0])
+        self.assertEqual(w.keys()[-2:], ['disable-start', 'disable-failed'])
+        self.assertFalse(os.path.exists(w.r.flag))
+        self.assertEqual((w.builds(), w.config_now()), ([], w.pre))
 
     def test_control_a_time_out_with_flag_gone_keeps_the_drain_wording(self):
         w = Win(self)

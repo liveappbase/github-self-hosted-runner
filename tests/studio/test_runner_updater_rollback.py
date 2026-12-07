@@ -16,7 +16,8 @@ from tests.studio.test_runner_updater import config, read_text
 from tests.studio.test_runner_updater_recover import (assert_closed, assert_runs, cut, killed, n_disable, stops,
                                                       three_passes)
 from tests.studio.test_runner_updater_state import cand, fam, lines_of, state, stop
-from tests.studio.test_runner_updater_window import FAM, KILLED, OLD, SHA0, V0, Win, hold_runner_lock, sha
+from tests.studio.test_runner_updater_window import (FAM, KILLED, OLD, SHA0, V0, Win, hold_runner_lock, sha,
+                                                     stop_lines)
 
 NEW = 'liveapp-mac-golden-20261020'
 V2 = '2.339.0'
@@ -243,6 +244,25 @@ class TestRollbackFailsAfterTheDisable(unittest.TestCase):
         self.assertTrue(os.path.exists(w.r.flag))
         self.assertEqual(rollback(w).returncode, 0)           # the next try rolls back
         self.assertIsNone(w.family()['candidate'])
+
+    def test_a_runner_disable_that_signalled_nothing_with_flag_gone_names_the_retry(self):
+        # code review r2 P3-1: runner-disable removed FLAG, could not put it back and sent no SIGTERM: runscaler still
+        # runs and the lock never frees, so the STOP names the retry, never a drain or "RECOVER brings CI back" alone
+        w = rb_win(self)
+        w.put('disable-unsig')
+        res = rollback(w)
+        self.assertEqual(res.returncode, 3, res.stdout)       # the window journal stays open
+        self.assertIn('runner-updater: STOP runner-disable failed (exit 1, above): the rollback could not start; '
+                      'runscaler was NOT signalled and still runs, and FLAG is absent: fix the fault, then run '
+                      '`%s/runner-disable` again (it sends the one SIGTERM); the window journal stays open: after that, '
+                      'the next run\'s RECOVER brings CI back, and the rollback is tried again\n' % w.sb.path('cibin'),
+                      res.stdout)
+        st = stop_lines(res.stdout)
+        self.assertEqual(len(st), 1, res.stdout)
+        self.assertNotIn('drain', st[0])
+        self.assertNotIn('it changed nothing', st[0])
+        self.assertFalse(os.path.exists(w.r.flag))
+        self.assertEqual(w.config_now(), w.pre)
 
 
 class TestConnectOnly(unittest.TestCase):
