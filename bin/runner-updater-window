@@ -44,9 +44,10 @@
 #      journal closes; REFUSE). After the last /healthz read only these local writes come before runner-disable.
 # The window (each step's journal line BEFORE its side effect; a journal write that fails stops before it, and the
 # journal stays open: return 3):
-#   8. runner-disable. A failure: the journal stays open (return 3). Then `stopped`: when no runscaler runs (ps), the
-#      log position (RUNLOG's inode, offset and the sha of the 64 bytes before it, as a pass captures it), and no
-#      runscaler runs after it either; else `stopped none`.
+#   8. runner-disable. A failure: the journal stays open (return 3); its STOP says what FLAG says (present: runner-disable
+#      changed nothing, CI runs as it was, and RECOVER closes the journal with no change to CI). Then `stopped`: when
+#      no runscaler runs (ps), the log position (RUNLOG's inode, offset and the sha of the 64 bytes before it, as a
+#      pass captures it), and no runscaler runs after it either; else `stopped none`.
 #   9. The pin: PINDIR/FAMILY = "VERSION SHA256" by rename (D2: the window writes it before its build), then
 #      `golden-build --print-runner` must say "host pin VERSION".
 #  10. `golden-build --date DATE` (DATE: the window's UTC day, journaled): exit 0, exactly one DONE line naming the
@@ -346,9 +347,10 @@
 #     validate... from config-sha backup edited-sha), the protected list, the config's sha again (another: no window,
 #     pending).
 # The window: runner-disable (the drain finishes busy jobs; a failure, a time-out, is a rollback that cannot START: the
-# journal stays open, the next run's RECOVER brings CI back on the backup with no STOP, and the rollback is tried again
-# under the bound), `stopped`; CONFIG EDIT under the runner lock as a switch's (another sha: A HAND CHANGE UNDER THE
-# RUNNER LOCK: no edit, STOP HAND CHANGE, CI on the file as found only when a copy validates); the target installed and
+# journal stays open, the next run's RECOVER brings CI back on the backup with no STOP, or, FLAG still present (it
+# changed nothing), closes the journal with no change to CI; the rollback is tried again under the bound), `stopped`;
+# CONFIG EDIT under the runner lock as a switch's (another sha: A HAND CHANGE UNDER THE RUNNER LOCK: no edit, STOP
+# HAND CHANGE, CI on the file as found only when a copy validates); the target installed and
 # `runner-start validate`: CONFIG EDIT's rollback rule: NON-API = the BACKUP back, CI enabled on it, STOP ROLLBACK
 # FAILED; UNKNOWN = the backup back, CI on it, no STOP (tried again); CI is NEVER enabled on lines that just failed
 # validate; a hand change after the install is a switch's. ENABLE as a switch's (ru_w_enable on the target's sha; a
@@ -1211,7 +1213,12 @@ ru_window() {
   rc=$?
   if (( rc != 0 )); then
     ru_j disable-failed $rc
-    print -r -- "runner-updater: STOP runner-disable failed (exit $rc, above): FLAG is gone and runscaler may still drain; the window journal stays open: RECOVER ends it"
+    # FLAG as read now says what CI is: present = runner-disable changed nothing (RECOVER's "nothing was disabled")
+    if [[ -e $FLAG ]]; then
+      print -r -- "runner-updater: STOP runner-disable failed (exit $rc, above): it changed nothing: FLAG is present, so CI runs as it was; the window journal stays open: RECOVER closes it and changes nothing on CI"
+    else
+      print -r -- "runner-updater: STOP runner-disable failed (exit $rc, above): FLAG is gone and runscaler may still drain; the window journal stays open: RECOVER ends it"
+    fi
     return 3
   fi
   ru_j disable-done '' || return 3
@@ -2147,7 +2154,11 @@ ru_rb_window() {
   rc=$?
   if (( rc != 0 )); then
     ru_j disable-failed $rc
-    print -r -- "runner-updater: STOP runner-disable failed (exit $rc, above): the rollback could not start; the window journal stays open: the next run's RECOVER brings CI back, and the rollback is tried again"
+    if [[ -e $FLAG ]]; then
+      print -r -- "runner-updater: STOP runner-disable failed (exit $rc, above): the rollback could not start; it changed nothing: FLAG is present, so CI runs as it was; the window journal stays open: the next run's RECOVER closes it and changes nothing on CI, and the rollback is tried again"
+    else
+      print -r -- "runner-updater: STOP runner-disable failed (exit $rc, above): the rollback could not start; the window journal stays open: the next run's RECOVER brings CI back, and the rollback is tried again"
+    fi
     return 3
   fi
   ru_j disable-done '' || return 3

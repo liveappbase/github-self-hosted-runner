@@ -210,13 +210,37 @@ class TestRollbackFailsAfterTheDisable(unittest.TestCase):
         w.put('disable-fail')
         res = rollback(w)
         self.assertEqual(res.returncode, 3, res.stdout)       # the window journal stays open
-        self.assertIn('the rollback could not start', res.stdout)
+        self.assertIn('the rollback could not start; the window journal stays open: the next run\'s RECOVER brings CI '
+                      'back, and the rollback is tried again', res.stdout)    # FLAG gone: the drain wording
+        self.assertNotIn('it changed nothing', res.stdout)
         os.remove(os.path.join(w.scn, 'disable-fail'))
         recover = w.r.cmd('pass', ok=False)                   # RECOVER: CI back on the candidate, no STOP
         self.assertIn('runner-updater: recover: ', recover.stdout)
         assert_closed(self, w)
         assert_runs(self, w, w.pre)
         self.assertEqual((w.family()['candidate']['version'], stops(w)), (V2, []))
+        self.assertEqual(rollback(w).returncode, 0)           # the next try rolls back
+        self.assertIsNone(w.family()['candidate'])
+
+    def test_a_runner_disable_that_changed_nothing_says_flag_present_and_recover_changes_nothing(self):
+        # code review r1 (Codex 6, Opus P3-3): runner-disable failed BEFORE it removed FLAG (`nothing changed`)
+        w = rb_win(self)
+        w.put('disable-nochange')
+        res = rollback(w)
+        self.assertEqual(res.returncode, 3, res.stdout)       # the window journal stays open
+        self.assertIn('runner-updater: STOP runner-disable failed (exit 1, above): the rollback could not start; it '
+                      'changed nothing: FLAG is present, so CI runs as it was; the window journal stays open: the next '
+                      'run\'s RECOVER closes it and changes nothing on CI, and the rollback is tried again\n', res.stdout)
+        self.assertNotIn('brings CI back', res.stdout)
+        self.assertTrue(os.path.exists(w.r.flag))
+        self.assertEqual(w.config_now(), w.pre)
+        os.remove(os.path.join(w.scn, 'disable-nochange'))
+        recover = w.r.cmd('pass', ok=False)
+        self.assertIn('runner-updater: recover: nothing was disabled (FLAG present and no disable-done): the journal '
+                      'closes, no STOP\n', recover.stdout)
+        assert_closed(self, w)
+        self.assertEqual((n_disable(w), w.enables()), (1, []))
+        self.assertTrue(os.path.exists(w.r.flag))
         self.assertEqual(rollback(w).returncode, 0)           # the next try rolls back
         self.assertIsNone(w.family()['candidate'])
 
