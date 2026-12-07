@@ -433,7 +433,10 @@ class TestSwitchNow(unittest.TestCase):
     def test_switch_now_has_no_idle_pair_and_says_so(self):
         w = Win(self)
         res = w.ok('switch-now')
-        self.assertIn('runner-updater: switch-now %s: no idle pair: runner-disable drains every set now' % FAM, res.stdout)
+        # a drain lets running jobs finish within the drain-timeout (runscaler v0.23.0-liveapp.2): the line says so
+        self.assertIn('runner-updater: switch-now %s: no idle pair: runner-disable drains every set now: running jobs '
+                      'get up to the drain-timeout to finish, and the jobs still running then are stopped\n' % FAM,
+                      res.stdout)
         self.assertEqual(w.value('idle'), 'skipped')
         self.assertEqual(w.value('command'), 'switch-now')
         self.assertEqual(len(w.r.curl_calls()), 1)      # START STATE's one read; no idle pair
