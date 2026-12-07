@@ -2,7 +2,9 @@
 # release-check — the release gate of github-self-hosted-runner. ONE script, not a test framework.
 #
 #   tools/release-check [--rev REV] [--private-list FILE [--private-exempt FILE]] [--softnet-tarball FILE]
+#                       [--runscaler-tarball FILE] [--runscaler-sums FILE]
 #   tools/release-check --build TAG --private-list FILE [--private-exempt FILE] [--out DIR] [--softnet-tarball FILE]
+#                       [--runscaler-tarball FILE] [--runscaler-sums FILE]
 #
 # Run it inside the repository. It checks REV (default HEAD; with --build, TAG): the files of that commit, and every
 # commit reachable from it (each version of each file, and each commit message with its author and committer). With
@@ -34,6 +36,10 @@
 #   source         a literal differs from its source: SHIM_SHA vs bin/tart-shim; CONF_SHA vs the shim.conf text in
 #                  02-wall.sh; SOFTNET_TARBALL_SHA vs the manifest; SOFTNET_SHA vs the softnet binary EXTRACTED from
 #                  the manifest's tarball (downloaded, or --softnet-tarball FILE; its digest is checked first)
+#   runscaler      the manifest's runscaler row (MEMBER runner; exactly one): its digest is not the ONE line of the
+#                  release's SHA256SUMS (the URL's folder + /SHA256SUMS, or --runscaler-sums FILE) for the tarball's name;
+#                  or the sha256 of the runner binary EXTRACTED from the digest-checked tarball (downloaded, or
+#                  --runscaler-tarball FILE) is not RUNSCALER_SHA. The binary is hashed, never run
 #   stage-softnet  02-wall.sh's STAGE_SOFTNET is not the manifest's softnet DEST
 #   stage-shim     02-wall.sh's STAGE_SHIM is not /Users/ci/mac-runner/<VERSION>/bin/tart-shim
 #   tag            (--build) TAG is not an annotated tag named v<VERSION> or v<VERSION>-rc.<N>
@@ -94,6 +100,7 @@ LIVE_SHIM_SHA=2289161838f8aae4d2e2c765031323270cc8abf462eaf2e21f13276c57bd580f
 LIVE_CONF_SHA=dbe64c3daa692d33b3a1998749ed2e038a25cfaeb8ffe9f69b32024a05c5fdaa
 LIVE_SOFTNET_SHA=e5e35d61a6dd7e35a3134732e766c897b7cb6f097080ff00e1e75adeab0471c7
 LIVE_SOFTNET_TARBALL_SHA=8ff8ff099c2b5ac1b1128e7999c4a730ac85f486c8a4cb0239eb98432859a0f7
+RUNSCALER_SHA=3f336792068a02100b0380051194f5bce5eb365dbc5732ae0e68fcf41fb6482d   # liveappbase/runscaler v0.23.0-liveapp.2's runner
 LICENSE_SHA=cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30   # apache.org/licenses/LICENSE-2.0.txt, fetched 2026-10-22
 REPO_SLUG=liveappbase/github-self-hosted-runner
 # the Mac's scripts:
@@ -116,7 +123,7 @@ sha() { # FILE -> REPLY = its sha256; return 1 when it cannot be computed
 }
 
 # ---- arguments
-rev=HEAD rev_set=0 tag= plist= pexfile= out= tarball=
+rev=HEAD rev_set=0 tag= plist= pexfile= out= tarball= rtarball= rsums=
 while (( $# )); do
   case $1 in
     (--rev)             (( $# >= 2 )) || usage "--rev needs a value"; rev=$2; rev_set=1; shift 2 ;;
@@ -125,6 +132,8 @@ while (( $# )); do
     (--private-exempt)  (( $# >= 2 )) || usage "--private-exempt needs a FILE"; pexfile=$2; shift 2 ;;
     (--out)             (( $# >= 2 )) || usage "--out needs a DIR"; out=$2; shift 2 ;;
     (--softnet-tarball) (( $# >= 2 )) || usage "--softnet-tarball needs a FILE"; tarball=$2; shift 2 ;;
+    (--runscaler-tarball) (( $# >= 2 )) || usage "--runscaler-tarball needs a FILE"; rtarball=$2; shift 2 ;;
+    (--runscaler-sums)  (( $# >= 2 )) || usage "--runscaler-sums needs a FILE"; rsums=$2; shift 2 ;;
     (*)                 usage "unknown argument '$1' (see the header of tools/release-check)" ;;
   esac
 done
@@ -365,6 +374,64 @@ if [[ -n $s_sha ]] && (( ${+v[SOFTNET_SHA]} )); then
       sha $work/sx/$s_member
       [[ $REPLY == $v[SOFTNET_SHA] ]] \
         || RED source "SOFTNET_SHA (${v[SOFTNET_SHA][1,12]}…) is not the sha256 of the softnet binary in the tarball (${REPLY[1,12]}…)"
+    fi
+  fi
+fi
+
+# ---- runscaler: the manifest row whose MEMBER is runner, against its release's SHA256SUMS and RUNSCALER_SHA
+r_url= r_sha= r_member=
+if [[ -f $man ]]; then
+  rl=()
+  for l in ${(f)"$(<$man)"}; do
+    [[ -z ${l//[[:space:]]/} || $l == '#'* ]] && continue
+    w=(${=l})
+    (( ${#w} == 5 )) && [[ $w[4] == runner ]] && rl+=("$l")
+  done
+  if (( ${#rl} == 1 )); then
+    w=(${=rl[1]}); r_url=$w[2] r_sha=$w[3] r_member=$w[4]
+  else
+    RED runscaler "setup/downloads.manifest has ${#rl} runscaler lines (MEMBER runner), want 1"
+  fi
+fi
+if [[ -n $r_sha ]]; then
+  r_name=${r_url##*/}
+  got=0
+  if [[ -n $rsums ]]; then
+    /bin/cp $rsums $work/runscaler.sums 2>/dev/null && got=1 \
+      || RED runscaler "cannot read --runscaler-sums $rsums: the runscaler digest not checked"
+  else
+    /usr/bin/curl -fsSL --max-time 300 -o $work/runscaler.sums ${r_url%/*}/SHA256SUMS 2>/dev/null && got=1 \
+      || RED runscaler "cannot download ${r_url%/*}/SHA256SUMS (or pass --runscaler-sums FILE): the runscaler digest not checked"
+  fi
+  if (( got )); then
+    rh=()
+    for l in "${(@f)$(<$work/runscaler.sums)}"; do
+      [[ $l =~ '^([0-9a-f]{64}) [ *](.+)$' && $match[2] == $r_name ]] && rh+=($match[1])
+    done
+    if (( ${#rh} != 1 )); then
+      RED runscaler "the release's SHA256SUMS has ${#rh} lines for $r_name, want 1"
+    elif [[ $rh[1] != $r_sha ]]; then
+      RED runscaler "the manifest's runscaler digest (${r_sha[1,12]}…) is not the release's SHA256SUMS line for $r_name (${rh[1][1,12]}…)"
+    fi
+  fi
+  got=0
+  if [[ -n $rtarball ]]; then
+    /bin/cp $rtarball $work/runscaler.tgz 2>/dev/null && got=1 \
+      || RED runscaler "cannot read --runscaler-tarball $rtarball: RUNSCALER_SHA not checked"
+  else
+    /usr/bin/curl -fsSL --max-time 300 -o $work/runscaler.tgz $r_url 2>/dev/null && got=1 \
+      || RED runscaler "cannot download the runscaler tarball (or pass --runscaler-tarball FILE): RUNSCALER_SHA not checked"
+  fi
+  if (( got )); then
+    if ! sha $work/runscaler.tgz || [[ $REPLY != $r_sha ]]; then
+      RED runscaler "the runscaler tarball is not the manifest's (sha256 ${REPLY[1,12]}…): RUNSCALER_SHA not checked"
+    elif ! /bin/mkdir $work/rx || ! /usr/bin/tar -xzf $work/runscaler.tgz -C $work/rx $r_member 2>/dev/null \
+         || [[ ! -f $work/rx/$r_member || -L $work/rx/$r_member ]]; then
+      RED runscaler "the runscaler tarball holds no member '$r_member': RUNSCALER_SHA not checked"
+    else
+      sha $work/rx/$r_member
+      [[ $REPLY == $RUNSCALER_SHA ]] \
+        || RED runscaler "RUNSCALER_SHA (${RUNSCALER_SHA[1,12]}…) is not the sha256 of the runner binary in the tarball (${REPLY[1,12]}…)"
     fi
   fi
 fi

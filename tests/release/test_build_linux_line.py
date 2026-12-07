@@ -22,7 +22,8 @@ the line nor in a script of linux-docker/ (the syntax rule), each with a control
 The release-check that runs is a copy of this tree's, in a temporary repository that holds this tree's files but core/
 and tests/ (so no jq row runs), committed once and tagged. Its softnet tarball is planted: the copy's softnet literals
 (release-check's LIVE_SOFTNET_*, setup/02-wall.sh's SOFTNET_*, the manifest's softnet digest) are set to the planted
-tarball's, so nothing is downloaded. A stub gh answers one passing check run. With no bash >= 5.2 on PATH every cell
+tarball's. So are its runscaler tarball and the release's SHA256SUMS (release-check's RUNSCALER_SHA and the manifest's
+runscaler digest), so nothing is downloaded. A stub gh answers one passing check run. With no bash >= 5.2 on PATH every cell
 FAILS: a check that cannot run is never green."""
 import hashlib
 import io
@@ -135,6 +136,24 @@ class Build(unittest.TestCase):
         replace_once(wall, 'SOFTNET_SHA=%s\n' % old_b, 'SOFTNET_SHA=%s\n' % bsha)
         replace_once(wall, 'SOFTNET_TARBALL_SHA=%s\n' % old_t, 'SOFTNET_TARBALL_SHA=%s\n' % tsha)
         replace_once(man, ' %s ' % old_t, ' %s ' % tsha)
+        # runscaler: the manifest row whose MEMBER is runner, its release's SHA256SUMS, release-check's RUNSCALER_SHA
+        rmember = b'planted runscaler binary\n'
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode='w:gz') as t:
+            for name, data in (('LICENSE', b'MIT\n'), ('runner', rmember)):
+                info = tarfile.TarInfo(name)
+                info.size, info.mode = len(data), 0o755
+                t.addfile(info, io.BytesIO(data))
+        self.runscaler = os.path.join(self.d, 'runscaler.tgz')
+        write(self.runscaler, buf.getvalue())
+        with open(man) as f:
+            rows = [l.split() for l in f if len(l.split()) == 5 and l.split()[3] == 'runner']
+        self.assertEqual(len(rows), 1, 'the manifest has no single runscaler row')
+        replace_once(man, ' %s ' % rows[0][2], ' %s ' % sha256(self.runscaler))
+        self.runscaler_sums = os.path.join(self.d, 'SHA256SUMS.runscaler')
+        write(self.runscaler_sums, '%s  %s\n' % (sha256(self.runscaler), rows[0][1].rsplit('/', 1)[1]))
+        replace_once(rc, 'RUNSCALER_SHA=%s ' % lit(rc, 'RUNSCALER_SHA').split()[0],
+                     'RUNSCALER_SHA=%s ' % hashlib.sha256(rmember).hexdigest())
 
     def template(self, line):
         """Plant this template (one line, ending in a newline) in the tree before it is committed."""
@@ -155,7 +174,8 @@ class Build(unittest.TestCase):
         plist = os.path.join(self.d, 'private.txt')
         write(plist, 'zzz-no-such-value\n')
         r = subprocess.run([ZSH, '-f', os.path.join(self.repo, 'tools', 'release-check'), '--build', self.tag,
-                            '--private-list', plist, '--out', self.out, '--softnet-tarball', self.softnet],
+                            '--private-list', plist, '--out', self.out, '--softnet-tarball', self.softnet,
+                            '--runscaler-tarball', self.runscaler, '--runscaler-sums', self.runscaler_sums],
                            env=env, cwd=self.repo, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=600)
         self.assertIn('release-check: checking ', r.stdout, r.stderr)    # it ran
         return r
