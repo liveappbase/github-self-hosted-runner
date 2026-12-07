@@ -36,7 +36,8 @@
 #   source         a literal differs from its source: SHIM_SHA vs bin/tart-shim; CONF_SHA vs the shim.conf text in
 #                  02-wall.sh; SOFTNET_TARBALL_SHA vs the manifest; SOFTNET_SHA vs the softnet binary EXTRACTED from
 #                  the manifest's tarball (downloaded, or --softnet-tarball FILE; its digest is checked first)
-#   runscaler      the manifest's runscaler row (MEMBER runner; exactly one): its digest is not the ONE line of the
+#   runscaler      the manifest's runscaler row (MEMBER runner; exactly one): its KIND is not file, its DEST is not
+#                  /Users/ci/bin/runner, or another row's DEST is that path; its digest is not the ONE line of the
 #                  release's SHA256SUMS (the URL's folder + /SHA256SUMS, or --runscaler-sums FILE) for the tarball's name;
 #                  or the sha256 of the runner binary EXTRACTED from the digest-checked tarball (downloaded, or
 #                  --runscaler-tarball FILE) is not RUNSCALER_SHA. The binary is hashed, never run
@@ -379,19 +380,24 @@ if [[ -n $s_sha ]] && (( ${+v[SOFTNET_SHA]} )); then
 fi
 
 # ---- runscaler: the manifest row whose MEMBER is runner, against its release's SHA256SUMS and RUNSCALER_SHA
-r_url= r_sha= r_member=
+# (its KIND file and DEST /Users/ci/bin/runner: what install puts where runner-start runs it; no other row writes there)
+r_url= r_sha= r_member= r_dest=/Users/ci/bin/runner
 if [[ -f $man ]]; then
-  rl=()
+  rl=() ro=0
   for l in ${(f)"$(<$man)"}; do
     [[ -z ${l//[[:space:]]/} || $l == '#'* ]] && continue
     w=(${=l})
-    (( ${#w} == 5 )) && [[ $w[4] == runner ]] && rl+=("$l")
+    if (( ${#w} == 5 )) && [[ $w[4] == runner ]]; then rl+=("$l")
+    elif [[ ${w[-1]} == $r_dest ]]; then (( ro++ )); fi
   done
   if (( ${#rl} == 1 )); then
     w=(${=rl[1]}); r_url=$w[2] r_sha=$w[3] r_member=$w[4]
+    [[ $w[1] == file ]] || RED runscaler "the runscaler row's KIND is '$w[1]', want 'file' (install puts the one member at its DEST)"
+    [[ $w[5] == $r_dest ]] || RED runscaler "the runscaler row's DEST is '$w[5]', want $r_dest (what runner-start runs)"
   else
     RED runscaler "setup/downloads.manifest has ${#rl} runscaler lines (MEMBER runner), want 1"
   fi
+  (( ro == 0 )) || RED runscaler "setup/downloads.manifest has $ro other line$( (( ro > 1 )) && print s) whose DEST is $r_dest (only the runscaler row may write it)"
 fi
 if [[ -n $r_sha ]]; then
   r_name=${r_url##*/}
