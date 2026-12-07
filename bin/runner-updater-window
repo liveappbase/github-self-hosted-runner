@@ -1209,12 +1209,16 @@ ru_window() {
   # 8. runner-disable
   ru_j disable-start '' || return 3
   ru_wsay "runner-disable (runscaler drains every set)"
-  $RELBIN/runner-disable
-  rc=$?
+  $RELBIN/runner-disable | /usr/bin/tee $ru_w_dir/disable.out
+  rc=$pipestatus[1]
   if (( rc != 0 )); then
     ru_j disable-failed $rc
-    # FLAG as read now says what CI is: present = runner-disable changed nothing (RECOVER's "nothing was disabled")
-    if [[ -e $FLAG ]]; then
+    # its last line first: FLAG gone but runscaler NOT signalled (FLAG could not be put back) is no drain, and the lock
+    # never frees: name the retry. Then FLAG as read now says what CI is: present = runner-disable changed nothing
+    # (RECOVER's "nothing was disabled")
+    if [[ $(/usr/bin/tail -n 1 $ru_w_dir/disable.out 2>/dev/null) == 'runner-disable: runscaler NOT signalled and still runs; FLAG is absent: fix the fault, then run runner-disable again' ]]; then
+      print -r -- "runner-updater: STOP runner-disable failed (exit $rc, above): runscaler was NOT signalled and still runs, and FLAG is absent: fix the fault, then run \`$BIN/runner-disable\` again (it sends the one SIGTERM); the window journal stays open: after that, RECOVER ends it"
+    elif [[ -e $FLAG ]]; then
       print -r -- "runner-updater: STOP runner-disable failed (exit $rc, above): it changed nothing: FLAG is present, so CI runs as it was; the window journal stays open: RECOVER closes it and changes nothing on CI"
     else
       print -r -- "runner-updater: STOP runner-disable failed (exit $rc, above): FLAG is gone and runscaler may still drain; the window journal stays open: RECOVER ends it"
@@ -2150,11 +2154,13 @@ ru_rb_window() {
   # rollback is tried again while the verdict holds (the 2-h bound)
   ru_j disable-start '' || return 3
   ru_wsay "runner-disable (runscaler drains every set; no idle wait)"
-  $RELBIN/runner-disable
-  rc=$?
+  $RELBIN/runner-disable | /usr/bin/tee $ru_w_dir/disable.out
+  rc=$pipestatus[1]
   if (( rc != 0 )); then
     ru_j disable-failed $rc
-    if [[ -e $FLAG ]]; then
+    if [[ $(/usr/bin/tail -n 1 $ru_w_dir/disable.out 2>/dev/null) == 'runner-disable: runscaler NOT signalled and still runs; FLAG is absent: fix the fault, then run runner-disable again' ]]; then   # no SIGTERM, FLAG gone: no drain
+      print -r -- "runner-updater: STOP runner-disable failed (exit $rc, above): the rollback could not start; runscaler was NOT signalled and still runs, and FLAG is absent: fix the fault, then run \`$BIN/runner-disable\` again (it sends the one SIGTERM); the window journal stays open: after that, the next run's RECOVER brings CI back, and the rollback is tried again"
+    elif [[ -e $FLAG ]]; then
       print -r -- "runner-updater: STOP runner-disable failed (exit $rc, above): the rollback could not start; it changed nothing: FLAG is present, so CI runs as it was; the window journal stays open: the next run's RECOVER closes it and changes nothing on CI, and the rollback is tried again"
     else
       print -r -- "runner-updater: STOP runner-disable failed (exit $rc, above): the rollback could not start; the window journal stays open: the next run's RECOVER brings CI back, and the rollback is tried again"
