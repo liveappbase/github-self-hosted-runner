@@ -1,7 +1,9 @@
 # downloads.manifest — the pinned downloads, by digest. KIND URL SHA256 MEMBER DEST (KIND = file | dir).
 # bin/fetch.sh checks each tarball's SHA-256 BEFORE it extracts anything; install runs it with --replace.
-# Tart 2.41.1 is REAL (a fixed path the root shim names); runscaler 0.22.1 is /Users/ci/bin/runner; softnet 0.24.1 is
-# staged for setup/02-wall.sh (STAGE_SOFTNET = its DEST; tools/release-check checks both and the binary's hash).
+# Tart 2.41.1 is REAL (a fixed path the root shim names); runscaler is /Users/ci/bin/runner: v0.23.0-liveapp.2, our MIT
+# copy of ysya/runscaler v0.23.0 with the Tart drain fix (liveappbase/runscaler; tools/release-check checks the row
+# against that release's SHA256SUMS and the runner binary against RUNSCALER_SHA); softnet 0.24.1 is staged for
+# setup/02-wall.sh (STAGE_SOFTNET = its DEST; tools/release-check checks both and the binary's hash).
 dir  https://github.com/openai/tart/releases/download/2.41.1/tart.tar.gz e680a734febccfce7d4e910c1f7f13fc3b00f19a181c945e2d746de3214c32c2 tart.app /Users/ci/Applications/tart.app
-file https://github.com/ysya/runscaler/releases/download/v0.22.1/runner-darwin-arm64.tar.gz 5a4de0c33e10295fb101418921e21353237e209b63ae1f4999019b00d5886c18 runner /Users/ci/bin/runner
+file https://github.com/liveappbase/runscaler/releases/download/v0.23.0-liveapp.2/runner-darwin-arm64.tar.gz f45a9ebb3cea92022747c2d93dd838f4b40610244a69e0138bec893533d49540 runner /Users/ci/bin/runner
 file https://github.com/openai/softnet/releases/download/0.24.1/softnet.tar.gz 8ff8ff099c2b5ac1b1128e7999c4a730ac85f486c8a4cb0239eb98432859a0f7 softnet /Users/ci/mac-runner/downloads/softnet-0.24.1/softnet
