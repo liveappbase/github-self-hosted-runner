@@ -99,6 +99,30 @@ def sha256_file(path):
         return hashlib.sha256(f.read()).hexdigest()
 
 
+RUNSCALERS = ('PINNED', 'TGZ_SHA', 'BIN_SHA', 'WAYBACK', 'WAYBACK_TGZ_SHA', 'WAYBACK_BIN_SHA')
+
+
+def runscaler_pins():
+    """03-runscaler.sh's THE RUNSCALERS, {NAME: value}, each line there once: the cells read the versions and digests
+    this release pins from 03, so a pin edit (the D81 docker plan's A5) is no test edit"""
+    with open(os.path.join(REPO, 'linux-docker', 'setup', '03-runscaler.sh')) as f:
+        text = f.read()
+    out = {}
+    for name in RUNSCALERS:
+        got = re.findall(r'(?m)^%s=(.*)$' % name, text)
+        if len(got) != 1:
+            raise AssertionError('03: %d %s= lines, want 1' % (len(got), name))
+        out[name] = got[0]
+    return out
+
+
+def rs_url(tag):
+    """the release download of runscaler TAG (03's, pool-image.sh's and install-release.sh's rs_url): our fork's
+    (liveappbase/runscaler) for N.N.N-liveapp.N, upstream's (ysya/runscaler) for N.N.N"""
+    owner = 'liveappbase' if '-liveapp.' in tag else 'ysya'
+    return 'https://github.com/%s/runscaler/releases/download/v%s/runner-linux-amd64.tar.gz' % (owner, tag)
+
+
 # ---- certificates: the SPKI hash computed here with no openssl (an independent reading of the DER)
 
 def _tlv(b, i):
@@ -691,7 +715,8 @@ POOL_RUNNER = r'''#!/usr/bin/python3 -I
 # runscaler, for the pool cells (03-runscaler.sh extracts it from the download whose pins the cell rewrote): `version`;
 # `validate --config FILE` answers as runner.json says ({rc, out}), except that a config with the bogus log-level of 03's
 # control fails runscaler's own check; with {"hang": true} it ignores SIGTERM, writes its pid to logs/hang.pid and
-# waits (at most 60 s of the real clock: a validate that hangs); `run` prints the UTC offset its clock reads. Logs argv,
+# waits (at most 60 s of the real clock: a validate that hangs); `run` prints the UTC offset its clock reads; `scaleset
+# delete NAME` answers that the set is deleted. Logs argv,
 # the names of the token variables it got (never a value), the config's sha256, and fd9: whether it has a file
 # descriptor 9 open (the updater lock must never reach it), and WHICH FILE RAN: exe (the path it was run by, argv[0])
 # and sha (that file's sha256: two substitutes of other bytes tell each other apart) (see tests/hetzner/support.py,
@@ -743,6 +768,8 @@ if a[:1] == ['validate']:
     say(v['out'], v['rc'])
 if a[:1] == ['run']:
     say('TZ-CHECK ' + subprocess.run(['date', '+%z'], capture_output=True, text=True).stdout, 0)
+if a[:2] == ['scaleset', 'delete'] and len(a) > 2:      # runner-start delete NAME (logged above: argv)
+    say('scale set %s deleted\n' % a[2], 0)
 say('runner stub: no answer for: %s\n' % ' '.join(a), 99)
 '''
 
@@ -1716,12 +1743,13 @@ class Pool(Sandbox):
         os.makedirs(os.path.dirname(p), mode=0o700, exist_ok=True)
         return self.write(p, text, 0o600)
 
-    def production(self, d):
+    def production(self, d, sets=2):
         """A host whose pool runs digest d: no config.toml, image.ref = d, a fresh `03 real` with the unit stopped and
-        disabled, then the unit enabled and started after that install (in a later second, and not in the future)."""
+        disabled, then the unit enabled and started after that install (in a later second, and not in the future).
+        SETS: how many sets the host config and pool.env give."""
         self.image_ref(d)
         r = self.s03('real')
-        if r.returncode != 0 or self.images() != [ref(d)] * 2:
+        if r.returncode != 0 or self.images() != [ref(d)] * sets:
             raise AssertionError('the production setup failed: ' + r.stdout[-3000:] + r.stderr)
         m = int(os.stat(self.rpath('config.toml')).st_mtime)
         while int(time.time()) <= m:     # the start comes after the install's second, and is never in the future:

@@ -40,8 +40,9 @@ def steps():
 
 
 def readers(sb):
-    """{script: (rc, stderr)}: each linux-docker/ script's OWN host_conf function and host_conf line, run on the
-    sandbox's installed host config. rc 0: that script reads the file."""
+    """{script: (rc, stderr)}: each linux-docker/ script's OWN host-config block (release-check's host-conf-block: from
+    its "# THE HOST CONFIG:" line to the "}" that closes host_conf) and host_conf line, run on the sandbox's installed
+    host config. rc 0: that script reads the file."""
     out = {}
     for d, _, files in os.walk(os.path.join(REPO, 'linux-docker')):
         for n in files:
@@ -51,10 +52,10 @@ def readers(sb):
             call = re.search(r'^host_conf \S+ .*$', text, re.M)
             if not call:
                 continue
-            fn = re.search(r'^host_conf\(\) \{.*?^\}\n', text, re.M | re.S)
+            fn = re.search(r'^# THE HOST CONFIG:.*?^host_conf\(\) \{.*?^\}\n', text, re.M | re.S)
             if not fn:
-                raise AssertionError('%s: a host_conf line and no host_conf function' % p)
-            r = subprocess.run(['bash', '-c', 'HOST_CONF=$1\n' + fn.group(0) + call.group(0) + '\n', 'readers',
+                raise AssertionError('%s: a host_conf line and no host-config block' % p)
+            r = subprocess.run(['bash', '-c', fn.group(0) + 'HOST_CONF=$1\n' + call.group(0) + '\n', 'readers',
                                 sb.path('host.conf')], env=sb.env(), stdin=subprocess.DEVNULL, capture_output=True,
                                text=True, timeout=60)
             out[os.path.relpath(p, REPO)] = (r.returncode, r.stderr)

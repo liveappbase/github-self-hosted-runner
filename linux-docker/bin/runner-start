@@ -17,6 +17,17 @@
 #     spelling, decodes to a daemon socket in every job); docker.socket = D1's shared socket; docker.network = "runners";
 #     token "env:RUNNER_TOKEN_*". A key spelled twice in one table (after lowercasing) is refused: which one wins is not
 #     ours to guess;
+#   - THE DOCKER SET (03-runscaler.sh): daemon-mode or a dind-* key resolves in a set the host config does not mark
+#     EXTRA<n>_DOCKER=yes (the gate set among them); in a set it marks, daemon-mode is not exactly "dind", dind-cpu,
+#     dind-memory or dind-pids-limit is not a whole number above 0, dind-image is not NAME@sha256:<64 hex>,
+#     dind-no-new-privileges is not true, or dind-capabilities (a list of CAP names, each once) and
+#     dind-seccomp-profile (02-d1.sh's profile, RS_USER's copy in ~/build/config: 03) are not both there, unless the host config marks the set privileged
+#     (EXTRA<n>_DIND_CAPS=privileged), and then both are absent;
+#   - THE SLOTS (03-runscaler.sh): a [slots] value other than the render's (socket /run/ci-slots/broker.sock, dvitest
+#     on or off, off-file RS_USER's ~/.config/runner/dvitest-off, lease-max-min 90, slot-cpus and slot-memory-mib whole
+#     numbers above 0), or one missing; [slots] without the host config's DVITEST line, none with one, or its dvitest
+#     not that value; slot-cpus or slot-memory-mib not the largest slot of the sets (each set's resolved cpu and
+#     memory, plus dind-cpu and dind-memory on a Docker set: 03's arithmetic);
 #   - RUNSCALER'S LOG is not the runner.log the updater and pool-image.sh read (LOGF, RS_USER's ~/.config/runner/
 #     runner.log): a top-level log-file that is any other value (a relative path or "" among them), a log-file key in
 #     any table, or NO log-file key, under every runscaler (v0.10 and later write ~/.local/state/runner/runner.log then,
@@ -36,10 +47,11 @@ set -euo pipefail
 # this script; linux-docker/host.conf.example names each key. Absent, not root's, writable by another user, a line that
 # is not KEY=value, any key twice (read or not) or a key missing: REFUSE on stderr, exit 1, before anything else runs.
 HOST_CONF=/etc/liveapp-ci/host.conf
+HOST_OWNERS=root   # who may own HOST_CONF: only 03's preview, after this block, widens it
 host_conf() {   # host_conf SCRIPT KEY...: each named KEY's line in HOST_CONF sets that variable
   local me=$1 l k o seen=" "; shift
   o=$(stat -c '%a %U' "$HOST_CONF" 2>/dev/null) || { echo "$me: REFUSE no host config $HOST_CONF (linux-docker/README.md)" >&2; exit 1; }
-  [[ $o =~ ^[0-7][0145][0145]\ root$ ]] || { echo "$me: REFUSE $HOST_CONF must be root's and writable by root only: [$o]" >&2; exit 1; }
+  [[ $o =~ ^[0-7][0145][0145]\ $HOST_OWNERS$ ]] || { echo "$me: REFUSE $HOST_CONF must be $HOST_OWNERS's and writable by its owner only: [$o]" >&2; exit 1; }
   while IFS= read -r l || [ -n "$l" ]; do
     case $l in ''|'#'*) continue ;; esac
     [[ $l =~ ^([A-Z][A-Z0-9_]*)=([A-Za-z0-9][A-Za-z0-9._:/-]*)$ ]] || { echo "$me: REFUSE $HOST_CONF: want KEY=value, got [$l]" >&2; exit 1; }
@@ -58,6 +70,16 @@ LOGF=/home/${RS_USER}/.config/runner/runner.log   # RUNSCALER'S LOG (the header)
 SOCK=/home/${RUN_USER}/run/docker.sock
 D1=unix://$SOCK
 PROFILE_DOCKER=29.9.0
+PROFILE=/home/${RS_USER}/build/config/seccomp-userns-min-v${PROFILE_DOCKER}.json   # 02-d1.sh's, RS_USER's own copy (03)
+declare -A hc=()   # THE DOCKER SET (the header): the sets the host config marks, and which of them are privileged
+while IFS= read -r l || [ -n "$l" ]; do
+  if [[ $l =~ ^(EXTRA[1-9]_(SET|DOCKER|DIND_CAPS)|DVITEST)=(.*)$ ]]; then hc[${BASH_REMATCH[1]}]=${BASH_REMATCH[3]}; fi
+done < "$HOST_CONF"
+DIND_SETS= PRIV_SETS=
+for n in 1 2 3 4 5 6 7 8 9; do
+  [ "${hc[EXTRA${n}_DOCKER]-}" = yes ] && [ -n "${hc[EXTRA${n}_SET]-}" ] || continue
+  DIND_SETS+=" ${hc[EXTRA${n}_SET]}"; [ "${hc[EXTRA${n}_DIND_CAPS]-}" != privileged ] || PRIV_SETS+=" ${hc[EXTRA${n}_SET]}"
+done
 HEALTH_PORT=${RS_HEALTH_PORT}
 REGISTRY=http://127.0.0.1:${REGISTRY_PORT}/v2/
 die() { echo "runner-start: REFUSE $*" >&2; exit 1; }
@@ -70,9 +92,11 @@ case $mode in
 esac
 [ -r "$CONFIG" ] || die "no config: $CONFIG"
 case $CONFIG in *.toml) ;; *) die "the config's name must end in .toml (runscaler takes the config type from the extension): $CONFIG" ;; esac
-names=$(python3 - "$CONFIG" "$SOCK" runners "$LOGF" 2>&1 <<'PY'
+names=$(python3 - "$CONFIG" "$SOCK" runners "$LOGF" "$RS_USER" "$PROFILE" "$DIND_SETS" "$PRIV_SETS" "${hc[DVITEST]-}" 2>&1 <<'PY'
 import re, sys, tomllib
-cfg, SOCK, NET, LOGF = sys.argv[1:5]
+cfg, SOCK, NET, LOGF, RS_USER, PROFILE = sys.argv[1:7]
+DIND_SETS, PRIV_SETS = set(sys.argv[7].split()), set(sys.argv[8].split())
+DVITEST = sys.argv[9]   # the host config's DVITEST, "" when it has no such line
 def low(t, path):
     if isinstance(t, dict):
         out = {}
@@ -117,20 +141,34 @@ if not isinstance(sets, list) or not sets or not all(isinstance(s, dict) for s i
     sys.exit(f"the config has no [[scaleset]] table: {cfg}")
 # Only the keys 03-runscaler.sh renders, per table: anything else (shared-volume, cache-volumes, cache, …) changes
 # what a job gets and is refused, whatever runscaler would make of it.
-DOCKER_KEYS = {"socket", "dind", "network", "cpu", "memory", "pids-limit"}
+DIND_KEYS = ["daemon-mode", "dind-image", "dind-cpu", "dind-memory", "dind-pids-limit", "dind-capabilities",
+             "dind-seccomp-profile", "dind-no-new-privileges"]
+DOCKER_KEYS = {"socket", "dind", "network", "cpu", "memory", "pids-limit"} | set(DIND_KEYS)
+SLOTS = {"socket": "/run/ci-slots/broker.sock", "off-file": f"/home/{RS_USER}/.config/runner/dvitest-off",
+         "lease-max-min": 90}
 ALLOWED = {"": {"log-level", "log-file", "concurrent", "health-address", "health-port", "drain-timeout", "provider",
-                "docker"},
+                "docker", "slots"},
            "docker": DOCKER_KEYS,
+           "slots": set(SLOTS) | {"dvitest", "slot-cpus", "slot-memory-mib"},
            "scaleset": {"url", "name", "token", "runner-group", "labels", "max-runners", "runner-image", "docker"}}
 def allowed(t, where, path):
     for k, v in t.items():
         if k not in ALLOWED[where]:
             sys.exit(f"the key {path}{k} is not one the render writes: {cfg}")
-        if k == "docker":
+        if k in ("docker", "slots"):
             if not isinstance(v, dict):
-                sys.exit(f"{path}docker is not a table: {cfg}")
-            allowed(v, "docker", f"{path}docker.")
+                sys.exit(f"{path}{k} is not a table: {cfg}")
+            allowed(v, k, f"{path}{k}.")
 allowed(c, "", "")
+def whole(v):
+    return isinstance(v, int) and not isinstance(v, bool) and v > 0
+if "slots" in c:   # THE SLOTS (the header)
+    sl = c["slots"]
+    for k in sorted(ALLOWED["slots"]):
+        v = sl.get(k)
+        good = v in ("on", "off") if k == "dvitest" else whole(v) if k.startswith("slot-") else v == SLOTS[k] and type(v) is type(SLOTS[k])
+        if not good:
+            sys.exit(f"slots.{k} is {v!r}, not the render's ({SLOTS.get(k, 'on or off' if k == 'dvitest' else 'a whole number above 0')!r}): {cfg}")
 for i, s in enumerate(sets):
     allowed(s, "scaleset", f"scaleset[{i}].")
 GLOBAL = {"log-level", "log-format", "log-file", "health-port", "health-address", "dry-run", "drain-timeout", "concurrent"}
@@ -140,9 +178,31 @@ def merge(a, b):
     for k, v in b.items():
         out[k] = merge(out[k], v) if isinstance(out.get(k), dict) and isinstance(v, dict) else v
     return out
+def dind_set(n, name, d):   # THE DOCKER SET (the header), on the set's resolved docker table
+    if name not in DIND_SETS:
+        for k in DIND_KEYS:
+            if k in d:
+                sys.exit(f"{n}: docker.{k} is for a set the host config marks EXTRA<n>_DOCKER=yes, and this set is not one: {cfg}")
+        return
+    priv = name in PRIV_SETS
+    caps = d.get("dind-capabilities")
+    for k, good in (("daemon-mode", d.get("daemon-mode") == "dind"),
+                    ("dind-cpu", whole(d.get("dind-cpu"))), ("dind-memory", whole(d.get("dind-memory"))),
+                    ("dind-pids-limit", whole(d.get("dind-pids-limit"))),
+                    ("dind-image", isinstance(d.get("dind-image"), str)
+                     and re.fullmatch(r"[a-z0-9]+([._/-][a-z0-9]+)*@sha256:[0-9a-f]{64}", d["dind-image"])),
+                    ("dind-no-new-privileges", d.get("dind-no-new-privileges") is True),
+                    ("dind-capabilities", caps is None if priv else
+                     isinstance(caps, list) and caps and len(set(caps)) == len(caps)
+                     and all(isinstance(x, str) and re.fullmatch(r"[A-Z][A-Z0-9_]*", x) for x in caps)),
+                    ("dind-seccomp-profile", ("dind-seccomp-profile" not in d) if priv else d.get("dind-seccomp-profile") == PROFILE)):
+        if not good:
+            want = "absent: the host config marks the set privileged" if priv and k in ("dind-capabilities", "dind-seccomp-profile") else "the render's"
+            sys.exit(f"{n}: docker.{k} resolves to {d.get(k)!r}, want {want}: {cfg}")
 builtin = {"provider": "docker", "docker": {"dind": True}}   # load.go builtinDefaults: the keys this guard reads
 top = {k: v for k, v in c.items() if k not in GLOBAL | IDENTITY}
 tokens = set()
+cpus, mems = [], []   # each set's slot: its runner, plus its daemon on a Docker set (THE SLOTS)
 for i, s in enumerate(sets):
     r = merge(merge(builtin, top), s)
     n = f"scaleset[{i}] {s.get('name', '')!r}"
@@ -159,10 +219,28 @@ for i, s in enumerate(sets):
         sys.exit(f"{n}: docker.socket resolves to {d.get('socket')!r}, want {SOCK!r}: {cfg}")
     if d.get("network") != NET:
         sys.exit(f"{n}: docker.network resolves to {d.get('network')!r}, want {NET!r}: {cfg}")
+    dind_set(n, s.get("name"), d)
+    dk = s.get("name") in DIND_SETS
+    cpus.append((d.get("cpu"), d.get("dind-cpu") if dk else 0))
+    mems.append((d.get("memory"), d.get("dind-memory") if dk else 0))
     t = s.get("token")
     if not isinstance(t, str) or not re.fullmatch(r"env:RUNNER_TOKEN_[A-Z0-9_]+", t):
         sys.exit(f"{n}: token is {'set' if t else 'absent'} but not env:RUNNER_TOKEN_<NAME>: {cfg}")
     tokens.add(t[4:])
+if DVITEST and "slots" not in c:
+    sys.exit(f"the host config has DVITEST={DVITEST}, and the config has no [slots]: {cfg}")
+if not DVITEST and "slots" in c:
+    sys.exit(f"the config has [slots], and the host config has no DVITEST line: {cfg}")
+if "slots" in c:
+    sl = c["slots"]
+    if sl["dvitest"] != DVITEST:
+        sys.exit(f"slots.dvitest is {sl['dvitest']!r}, and the host config has DVITEST={DVITEST}: {cfg}")
+    if not all(whole(a) and (b == 0 or whole(b)) for a, b in cpus + mems):
+        sys.exit(f"a set's cpu or memory is not a whole number above 0, so the largest slot cannot be counted: {cfg}")
+    want = (max(a + b for a, b in cpus), max(a + b for a, b in mems))
+    if (sl["slot-cpus"], sl["slot-memory-mib"]) != want:
+        sys.exit(f"slots.slot-cpus {sl['slot-cpus']}, slot-memory-mib {sl['slot-memory-mib']}: not the largest slot of the "
+                 f"sets ({want[0]} cpus, {want[1]} MiB): {cfg}")
 print(" ".join(sorted(tokens)))
 PY
 ) || die "$names"

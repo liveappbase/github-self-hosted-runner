@@ -1,0 +1,542 @@
+# d81-root: RS_USER's; run as python3 -I ~/build/setup/d81-root (no #! line: tools/release-check, syntax)
+"""d81-root NEW_HOST_CONF CONFIG OUT_DIR [--apparmor PROFILE] | --check CONFIG — the D81 docker plan's C1: RS_USER
+renders the one root change of the D81, its go-live and its undo, OUT_DIR/root-change.sh, OUT_DIR/root-live.sh and
+OUT_DIR/root-undo.sh, and prints their sha256s and, for each, THE OPERATOR'S LINE (operator_line): it refuses a script that is not a regular file (a symlink
+or a FIFO) or is over 1 MiB; RS_USER reads it (runuser: root never opens a path RS_USER names), bounded (1 MiB + 1
+bytes within 10 s, then its size), into a fresh folder under /root that only root can write; the sha256 of THAT copy
+must be the one shown; then the line shows that copy (cat -v), asks `Run this as root? Type yes:` on the terminal, and
+runs that same copy only on `yes` (the file in OUT_DIR is RS_USER's, who could change it between a check and a run:
+the operator approves and root runs the one protected copy). It runs as RS_USER (never root), starts no program and
+writes only those three files.
+THE APPROVED CUTOVER (cutover; PLAN C1 and 3.2): NEW_HOST_CONF has DVITEST=on, HOST_RESERVE_MIB=16384 and two extra
+sets, one Docker set whose EXTRA<n>_SET and EXTRA<n>_LABEL are the probe label (PROBE); every lane keeps its set name,
+and the gate and the pool the label their jobs dispatch to (LANES: the gate liveapp-linux-d81-gate takes
+liveapp-linux-gate), in the host config and in CONFIG (labels exactly self-hosted and that label); the small lane's
+label is NEW_HOST_CONF's SMALL_LABEL (this file names none), refused when missing, not a host config value, another
+lane's label (the go-live one too; case ignored, as GitHub matches labels), self-hosted or a set name (small_label());
+CONFIG is split X: concurrent 4, the gate 4 x 8 cpus/12288 MiB, the Docker set 4 x 2+6/2048+10240 with the probe
+label, the pool 4 x 4/4096, the small lane 4 x 2/2048. Anything else: REFUSE, nothing written. --check CONFIG (C5,
+after 03 real and before C6): the
+installed CONFIG and /etc's host config by the same rules (and budget-check's agree): GREEN exit 0, else RED exit 1.
+NEW_HOST_CONF: the host config after the change (the same RUN_USER and RS_USER; DVTEST_USER; DVITEST and
+HOST_RESERVE_MIB as THE APPROVED CUTOVER says). CONFIG: the config 03 renders from it (03's `preview`); budget-check
+counts its slots and checks it is NEW_HOST_CONF's (agree): the dvtest slice and the reaper's slot are its numbers (one
+construction). PROFILE: an AppArmor profile the change installs and loads (B5), the undo removes; an include (anywhere
+on a line outside a comment) that reaches outside /etc/apparmor.d (apparmor_parser follows it at load time, so the
+shown text would not hold the policy) is refused; a # starts a comment only at the start of a token, outside a quoted
+string. Where the check cannot read a line as apparmor_parser does, it refuses the profile: a \", a quote not closed on
+its line, a backslash in an include path. DVTEST_USER is never RUN_USER, RS_USER, root, or an existing user
+of uid 0 or of their uids (the change makes its home 0700 and ends its linger).
+The host configs are read, hashed and embedded as BYTES, as 03's bash reader takes them (a CR in a comment line, no
+final newline): a here-document then ends the file with the newline it lacks, and `unpack ... 1` cuts it.
+root-change.sh: (0) refuses unless root and the host config is the one rendered from (its sha256; a second run goes
+on: it may already be the new one); every embedded file is unpacked into a fresh root folder and checked by its sha256
+BEFORE ANY CHANGE; (1) the host config, byte for byte; (2) the dvtest user (0700 home, linger off) and its slice
+drop-in (budget-check's slice_text); (3) /etc/tmpfiles.d/ci-slots.conf, applied now; (4) random canaries, each written
+AS its user into a new file then moved over the path (a symlink or a FIFO there is replaced, never followed or waited
+on) and checked to be that user's regular 0600 file, and the host marker (root, 0644), only their sha256s printed; (5)
+the reaper, its config (written at run time: it holds the dvtest uid, which useradd chooses) and its units (@RS_USER@
+filled), enabled; (6) the profile, loaded. Each file is moved into place from a checked copy in the same folder.
+root-live.sh (the go-live, step D4; review r4, Codex P1): only over C4's host config (NEW's sha256; or its own: a
+second run), the host config of the go-live, byte for byte: NEW's bytes with only the Docker set's EXTRA<n>_SET and
+EXTRA<n>_LABEL changed to LIVE (a new label is a new set name). C1 renders it, so its sha256 is known to the undo.
+root-undo.sh: from the host config before the change, after it (C4) or after the go-live (D4), and no other: the host
+config back byte for byte; /run/ci-slots: its files removed AS RS_USER (root never walks a
+folder another user owns), then root removes the empty folder only when it is a folder and not a symlink; the canaries
+removed AS their users, the marker and the profile by root. A step that fails is reported and the later steps still
+run (no set -e); the exit is 1 when any failed. dvtest, its slice and the reaper stay (PLAN 5, the way back)."""
+import hashlib
+import importlib.machinery
+import importlib.util
+import os
+import re
+import sys
+import tomllib
+
+HOST_CONF = '/etc/liveapp-ci/host.conf'
+LD = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+UNITS = ('dvt-reaper.service', 'dvt-reaper.timer', 'dvt-check.socket', 'dvt-check@.service')
+PROFILE = '/etc/apparmor.d/d81-bwrap'
+SAFE = re.compile(r'[A-Za-z0-9._/-]+')     # a path the operator's line carries unquoted inside its single quotes
+# THE APPROVED CUTOVER (PLAN C1 and 3.2, split X): what C1 renders, and what --check (C5) reads back
+PROBE = 'liveapp-linux-d81-docker-probe'   # the Docker set's label AND name (a new label is a new set name)
+# role -> (the set name, the label its jobs dispatch to): the D81's lanes keep both (a changed label sends the lane's
+# jobs elsewhere, a changed name makes a new scale set); the T2 plan's names (gate and pool), and the probe
+LANES = {'gate': ('liveapp-linux-d81-gate', 'liveapp-linux-gate'), 'docker': (PROBE, PROBE),
+         'pool': ('liveapp-linux-d81-pool', 'liveapp-linux')}
+# the small lane's set name (the T2 plan's); its label is the host config's SMALL_LABEL, judged by small_label()
+SMALL = 'liveapp-linux-d81-small'
+LIVE = ('liveapp-linux-d81-docker', 'liveapp-linux-docker')     # D4's go-live: the Docker set's name and label
+APPROVED_HOST = {'DVITEST': 'on', 'HOST_RESERVE_MIB': '16384'}
+CONCURRENT = 4
+# role -> (max-runners, cpu, memory MiB, (dind-cpu, dind-memory MiB) or None)
+SPLIT_X = {'gate': (4, 8, 12288, None), 'docker': (4, 2, 2048, (6, 10240)), 'pool': (4, 4, 4096, None),
+           'small': (4, 2, 2048, None)}
+APPARMOR_DIR = '/etc/apparmor.d'
+# a quoted string (skipped: a # or the word in it is text), an include ANYWHERE on a line (AppArmor's lexer does not tie
+# it to the line's start: a one-line profile), the # that starts a comment: one at the start of a token (the line's
+# start or after a space), outside a quoted string (`#include` is an include, a # inside a token (/a#b) is text), or a
+# quote with no close on its line. The scan does not copy the parser's lexer, it FAILS CLOSED where the two may part:
+# a line with a \" (the parser may or may not end a quoted string there), a quote not closed on its line (the parser's
+# quoted string runs on across the newline) and a backslash in an include path (the parser decodes it: \056 is a dot)
+# are each refused (includes())
+QUOTED = r'"[^"]*"'
+INCLUDE = re.compile(r'(?P<q>' + QUOTED + r')|(?<![\w/.-])#?include(?:\s+if\s+exists)?\s+(?P<arg><[^>\s]*>|' + QUOTED
+                     + r'|[^\s#,{}"]+)'
+                     r'|(?P<c>(?:^|(?<=\s))#)|(?P<u>")')
+
+
+def nproc():
+    return len(os.sched_getaffinity(0))
+
+
+def uid_of(name):
+    import pwd
+    try:
+        return pwd.getpwnam(name).pw_uid
+    except KeyError:
+        return None
+
+
+def euid():
+    return os.geteuid()
+
+
+class Refuse(Exception):
+    pass
+
+
+def sha(data):
+    return hashlib.sha256(data if isinstance(data, bytes) else data.encode()).hexdigest()
+
+
+def read(path):
+    try:
+        with open(path, 'rb') as f:
+            return f.read()
+    except OSError as e:
+        raise Refuse(f'{path} cannot be read ({e.strerror})')
+
+
+def budget():
+    """budget-check (bin/) as a module: its host-config reader, slot arithmetic, agreement and slice text are the ones
+    this render uses"""
+    loader = importlib.machinery.SourceFileLoader('budget_check', os.path.join(LD, 'bin', 'budget-check'))
+    spec = importlib.util.spec_from_loader('budget_check', loader)
+    m = importlib.util.module_from_spec(spec)
+    sys.dont_write_bytecode = True
+    loader.exec_module(m)
+    return m
+
+
+def unpack(name, data):
+    """`unpack NAME SHA256 TRIM` and a quoted here-document of DATA (bytes): TRIM 1 when DATA has no final newline"""
+    text = data.decode('utf-8', 'surrogateescape')
+    trim = 0 if text.endswith('\n') else 1
+    if trim:
+        text += '\n'
+    d = f'END_{name}_{sha(data)[:12].upper()}'
+    if f'\n{d}\n' in '\n' + text:
+        raise Refuse(f'{name}: the text cannot be a here-document')
+    return f"unpack {name} {sha(data)} {trim} <<'{d}'\n{text}{d}\n"
+
+
+SRC_MAX = 1 << 20      # THE OPERATOR'S LINE: the most bytes of a script it copies
+
+
+def operator_line(path, digest, rs):
+    """the operator's one line for the script at PATH whose sha256 is DIGEST: PATH must be a regular file, not a
+    symlink, of at most SRC_MAX bytes (root stats it, never opens it); RS (RS_USER) reads it, bounded (SRC_MAX + 1 bytes
+    in 10 s), into a fresh folder only root can write: so root opens only its own copy, never a file or device RS_USER
+    names; the copy's size and sha256 are checked; then the line SHOWS that copy (cat -v: a control character is shown
+    as text and cannot hide a line), asks on the terminal, and runs THAT copy only when the answer is `yes`. Exit 1 on
+    any refusal, else bash's code; the copy and its folder are removed in every case."""
+    return (f"sudo sh -c 'p={path}; [ -f \"$p\" ] && [ ! -L \"$p\" ] && [ \"$(stat -c %s -- \"$p\")\" -le {SRC_MAX} ] "
+            f"|| {{ echo \"REFUSE $p: not a regular file of at most 1 MiB: nothing run\" >&2; exit 1; }}; "
+            f"d=$(mktemp -d /root/d81-root.XXXXXX) || exit 1; f=$d/run.sh; rc=1; a=; "
+            f"if (umask 077; runuser -u {rs} -- timeout 10 head -c {SRC_MAX + 1} -- \"$p\" > \"$f\") "
+            f"&& [ \"$(stat -c %s -- \"$f\")\" -le {SRC_MAX} ] "
+            f"&& echo \"{digest}  $f\" | sha256sum -c --quiet -; then "
+            f"echo \"---- $p, as {rs} read it (sha256 {digest}): what root runs ----\"; cat -v -- \"$f\"; "
+            f"echo \"---- end of $p ----\"; printf \"Run this as root? Type yes: \" >&2; read -r a < /dev/tty; "
+            f"if [ \"$a\" = yes ]; then bash \"$f\"; rc=$?; else echo \"nothing run\" >&2; fi; "
+            f"else echo \"REFUSE $p: no copy of at most 1 MiB with sha256 {digest}: nothing run\" >&2; fi; "
+            f"rm -f \"$f\"; rmdir \"$d\"; exit $rc'")
+
+
+def small_label(new, bc):
+    """-> why NEW's SMALL_LABEL is not a label the small lane may take, or None: it must be a host config value
+    (budget-check BC's reader: one construction) and no other lane's label (the go-live one too), self-hosted or a set
+    name, case ignored (GitHub matches labels so): two lanes on one label take each other's jobs"""
+    label = new.get('SMALL_LABEL', '')
+    if not bc.LINE.fullmatch(f'SMALL_LABEL={label}'):
+        return f'SMALL_LABEL=[{label}], want the small lane\'s dispatch label (a host config value)'
+    taken = {'self-hosted': 'every set\'s first label', LIVE[0].lower(): 'the Docker set\'s go-live name',
+             LIVE[1].lower(): 'the Docker set\'s go-live label', SMALL.lower(): 'the small lane\'s set name'}
+    for role, (name, lab) in LANES.items():
+        taken.setdefault(name.lower(), f'the {role} lane\'s set name')
+        taken[lab.lower()] = f'the {role} lane\'s label'
+    if label.lower() in taken:
+        return f'SMALL_LABEL={label} is {taken[label.lower()]}, want a label of the small lane\'s own'
+    return None
+
+
+def cutover(new, cfg, bc):
+    """THE APPROVED CUTOVER: the host config NEW ({KEY: value}) and the config CFG (parsed TOML) -> what is not it
+    (BC: budget-check, its host config reader)"""
+    bad = [f'{k}={new.get(k, "")}, want {v}' for k, v in APPROVED_HOST.items() if new.get(k) != v]
+    extras = [n for n in range(1, 10) if f'EXTRA{n}_SET' in new]
+    dk = [n for n in extras if new.get(f'EXTRA{n}_DOCKER') == 'yes']
+    if len(dk) != 1 or len(extras) != 2:
+        bad.append(f'want one Docker set and one other extra set, got EXTRA{"/".join(map(str, extras)) or "-"} with '
+                   f'Docker on {"/".join(map(str, dk)) or "none"}')
+        return bad
+    n, pool = dk[0], [x for x in extras if x != dk[0]][0]
+    lanes = dict(LANES, small=(SMALL, new.get('SMALL_LABEL', '')))
+    for role, key in (('gate', 'MAIN'), ('docker', f'EXTRA{n}'), ('pool', f'EXTRA{pool}'), ('small', 'SMALL')):
+        for k, want in zip((f'{key}_SET', f'{key}_LABEL'), lanes[role]):
+            if k == 'SMALL_LABEL':      # the host config's own: small_label() judges it
+                continue
+            if new.get(k) != want:
+                bad.append(f'{k}={new.get(k, "")}, want {want} (the {role} lane\'s '
+                           f'{"probe label" if role == "docker" else "set name" if k.endswith("_SET") else "label"})')
+    why = small_label(new, bc)
+    if why:
+        bad.append(why)
+    if cfg.get('concurrent') != CONCURRENT:
+        bad.append(f'concurrent = {cfg.get("concurrent")!r}, want {CONCURRENT}')
+    roles = {name: role for role, (name, _) in lanes.items()}
+    sets = cfg.get('scaleset') if isinstance(cfg.get('scaleset'), list) else []
+    names = [x.get('name') for x in sets if isinstance(x, dict)]
+    if sorted(map(str, names)) != sorted(map(str, roles)):
+        bad.append(f'the sets [{" ".join(map(str, names))}], want [{" ".join(map(str, roles))}]')
+    top = cfg.get('docker') if isinstance(cfg.get('docker'), dict) else {}
+    for x in sets:
+        role = roles.get(x.get('name')) if isinstance(x, dict) else None
+        if role is None:
+            continue
+        d = dict(top)
+        d.update(x.get('docker') if isinstance(x.get('docker'), dict) else {})
+        mx, cpu, mem, dind = SPLIT_X[role]
+        got = (x.get('max-runners'), d.get('cpu'), d.get('memory'),
+               (d.get('dind-cpu'), d.get('dind-memory')) if d.get('daemon-mode') == 'dind' else None)
+        if got != (mx, cpu, mem, dind):
+            bad.append(f'{x.get("name")} ({role}): max-runners, cpu, memory, dind {got!r}, want {(mx, cpu, mem, dind)!r}')
+        want = ['self-hosted', lanes[role][1]]
+        if x.get('labels') != want:
+            bad.append(f'{x.get("name")} ({role}): labels {x.get("labels")!r}, want {want!r}')
+    return bad
+
+
+def go_live(new_bytes, new):
+    """D4's host config: NEW_BYTES (parsed: NEW, the approved cutover) with only the Docker set's EXTRA<n>_SET and
+    EXTRA<n>_LABEL lines set to LIVE, every other byte kept"""
+    n = [x for x in range(1, 10) if new.get(f'EXTRA{x}_DOCKER') == 'yes'][0]
+    out, want = new_bytes, dict(new)
+    for k, v in zip((f'EXTRA{n}_SET', f'EXTRA{n}_LABEL'), LIVE):
+        line = re.compile(rb'(?m)^' + k.encode() + rb'=' + re.escape(PROBE.encode()) + rb'$')
+        if len(line.findall(out)) != 1:
+            raise Refuse(f'the go-live: no single {k}={PROBE} line')
+        out = line.sub(f'{k}={v}'.encode(), out)
+        want[k] = v
+    return out, want
+
+
+def includes(data):
+    """-> why an AppArmor profile is refused, one item per finding, each naming its line: an include, anywhere on a
+    line outside a comment, that reaches outside /etc/apparmor.d (apparmor_parser follows it at load time: an <...> path
+    is under it unless it is absolute or has a .. part; a quoted or bare one must be absolute under it), or a line the
+    scan cannot read as the parser does (INCLUDE's comment: a backslash in an include path, a \", an unclosed quote)"""
+    bad = []
+    for n, line in enumerate(data.decode('utf-8', 'replace').splitlines(), 1):
+        if '\\"' in line:
+            bad.append(f'line {n}: a backslash before a quote (\\"): this check cannot tell where the quoted text ends')
+            continue
+        for m in INCLUDE.finditer(line):
+            if m.group('q') is not None:    # a quoted string: text
+                continue
+            if m.group('c') is not None:    # a comment: the rest of the line
+                break
+            if m.group('u') is not None:
+                bad.append(f'line {n}: a quote that is not closed on its line: this check cannot tell where the quoted '
+                           f'text ends')
+                break
+            arg = m.group('arg')
+            if '\\' in arg:
+                bad.append(f'line {n}: {m.group(0)} (a backslash in the path: apparmor_parser reads it as an escape, '
+                           f'so the file it loads may not be the one shown)')
+                continue
+            if arg.startswith('<') and arg.endswith('>'):
+                path = APPARMOR_DIR + '/' + arg[1:-1] if not arg[1:-1].startswith('/') else arg[1:-1]
+            else:
+                path = arg[1:-1] if len(arg) > 1 and arg[0] == arg[-1] == '"' else arg
+            if not path.startswith(APPARMOR_DIR + '/') or '..' in path.split('/'):
+                bad.append(f'line {n}: {m.group(0)} (outside {APPARMOR_DIR})')
+    return bad
+
+
+HEAD = '''#!/bin/bash
+set -%s pipefail
+# %s, rendered by d81-root as %s (linux-docker/setup/d81-root: what each step does and why). Run it only with the
+# line d81-root printed: it runs a root copy of this file, and only when that copy's sha256 is the one shown.
+[ "$(id -u)" = 0 ] || { echo "REFUSE run as root (the line d81-root printed): nothing changed" >&2; exit 1; }
+OLD=%s
+NEW=%s
+LIVE=%s
+hc() { sha256sum < /etc/liveapp-ci/host.conf | cut -d' ' -f1; }
+'''
+# the unpack folder's files are named one by one in F (no glob over a variable): the trap removes exactly those
+UNPACK = '''W=$(mktemp -d /run/d81-root.XXXXXX) || { echo "REFUSE no folder for the embedded files: nothing changed" >&2; exit 1; }
+F=()
+trap 'for f in "${F[@]}"; do rm -f -- "$f"; done; rmdir -- "$W"' EXIT
+unpack() {   # unpack NAME SHA256 TRIM (the text on stdin): into $W/NAME, the newline the here-document added cut when TRIM
+  F+=("$W/$1")
+  cat > "$W/$1" || exit 1
+  if [ "$3" = 1 ]; then truncate -s -1 "$W/$1" || exit 1; fi
+  [ "$(sha256sum < "$W/$1" | cut -d' ' -f1)" = "$2" ] || { echo "REFUSE the embedded $1: sha256 is not $2: nothing changed" >&2; exit 1; }
+}
+put() {   # put DEST MODE NAME: $W/NAME (checked) copied beside DEST, root's, then moved over it
+  local t; t=$(mktemp "$1.XXXXXX") || return 1
+  cp "$W/$3" "$t" && chown root:root "$t" && chmod "$2" "$t" && mv -f "$t" "$1" || { rm -f "$t"; return 1; }
+  echo "OK   $1 (sha256 $(sha256sum < "$1" | cut -d' ' -f1))"
+}
+'''
+
+
+def change_text(c):
+    u, rs = c['dvtest'], c['rs']
+    s = HEAD % ('euo', 'root-change.sh: the D81 docker change (PLAN C1)', rs, c['old_sha'], c['new_sha'], c['live_sha'])
+    s += ('case $(hc) in "$OLD"|"$NEW") ;; *) echo "REFUSE /etc/liveapp-ci/host.conf is not the one this change was '
+          'rendered from (sha256 $OLD): nothing changed" >&2; exit 1 ;; esac\n')
+    s += '# (0) every embedded file, checked before anything changes\n' + UNPACK
+    s += unpack('HOST_CONF', c['new']) + unpack('SLICE', c['slice'].encode()) + unpack('TMPFILES', c['tmpfiles'].encode())
+    s += unpack('REAPER', c['reaper'])
+    names = []
+    for unit, text in c['units']:
+        names.append((unit, re.sub(r'[^A-Z0-9]', '_', unit.upper())))
+        s += unpack(names[-1][1], text.encode())
+    if c['apparmor'] is not None:
+        s += unpack('APPARMOR', c['apparmor'])
+    s += '# (1) the host config\nput /etc/liveapp-ci/host.conf 0644 HOST_CONF\n'
+    s += (f'# (2) the dvtest user: its home 0700, linger off (no session left: its user manager and units stop), its '
+          f'slice\nid -u {u} > /dev/null 2>&1 || useradd --create-home --home-dir /home/{u} --shell /bin/bash '
+          f'--user-group {u}\nU=$(id -u {u})\nchmod 0700 /home/{u}\nloginctl disable-linger {u}\n'
+          f'mkdir -p /etc/systemd/system/user-$U.slice.d\n'
+          f'put /etc/systemd/system/user-$U.slice.d/50-dvtest.conf 0644 SLICE\n'
+          f'systemctl daemon-reload\n')
+    s += ('# (3) the slot folder: the broker\'s socket, and its grant markers (RS_USER only)\n'
+          'put /etc/tmpfiles.d/ci-slots.conf 0644 TMPFILES\nsystemd-tmpfiles --create /etc/tmpfiles.d/ci-slots.conf\n')
+    s += ('# (4) the wall cells\' canaries (PLAN 5): random; each written AS its user into a new file moved over the path\n'
+          '# (a symlink or a FIFO there is replaced, never followed), then checked; only their sha256s are printed\n'
+          'canary() {   # canary USER FILE\n'
+          "  local v; v=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \\n')\n"
+          '  printf %s "$v" | runuser -u "$1" -- sh -c \'umask 077; t=$(mktemp "$1.XXXXXX") && cat > "$t" && chmod 0600 "$t" '
+          '&& mv -fT -- "$t" "$1"\' sh "$2"\n'
+          '  [ "$(stat -c \'%u %a %F\' -- "$2")" = "$(id -u "$1") 600 regular file" ] || { echo "REFUSE $2 is not $1\'s '
+          'regular 0600 file" >&2; exit 1; }\n'
+          '  echo "OK   $2 ($1, 0600) sha256 $(printf %s "$v" | sha256sum | cut -d\' \' -f1)"\n'
+          '}\n'
+          'marker() {   # marker FILE: root\'s, 0644\n'
+          "  local v t; v=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \\n'); t=$(mktemp \"$1.XXXXXX\")\n"
+          '  printf %s "$v" > "$t"; chown root:root "$t"; chmod 0644 "$t"; mv -fT -- "$t" "$1"\n'
+          '  echo "OK   $1 (root, 0644) sha256 $(printf %s "$v" | sha256sum | cut -d\' \' -f1)"\n'
+          '}\n')
+    s += ''.join(f'canary {who} {path}\n' for who, path in c['canaries']) + 'marker /etc/.wall-host-marker\n'
+    s += ('# (5) the cgroup reaper, its config (the dvtest uid is known only now), its timer and its check socket\n'
+          'put /usr/local/sbin/dvt-reaper 0644 REAPER\n'
+          'F+=("$W/CONF")\n'
+          f'printf \'%s\' > "$W/CONF"\nput /etc/dvt-reaper.conf 0644 CONF\n'
+          % (f'DVTEST_USER={u}\\nDVTEST_UID=\'"$U"\'\\nMAX_MIN=95\\nUNCLAIMED_MIN=5\\nSLOT_CPUS={c["cpu"]}\\n'
+             f'SLOT_MEMORY_MIB={c["mem"]}\\n'))
+    for unit, name in names:
+        s += f'put /etc/systemd/system/{unit} 0644 {name}\n'
+    s += 'systemctl daemon-reload\nsystemctl enable --now dvt-reaper.timer dvt-check.socket\n'
+    if c['apparmor'] is not None:
+        s += f'# (6) the AppArmor profile (B5)\nput {PROFILE} 0644 APPARMOR\napparmor_parser -r {PROFILE}\n'
+    s += 'echo "DONE: /etc/liveapp-ci/host.conf sha256 $(hc)"\n'
+    return s
+
+
+def live_text(c):
+    s = HEAD % ('euo', 'root-live.sh: the D81 docker go-live (step D4), the Docker set\'s name and label', c['rs'],
+                c['old_sha'], c['new_sha'], c['live_sha'])
+    s += ('case $(hc) in "$NEW"|"$LIVE") ;; *) echo "REFUSE /etc/liveapp-ci/host.conf is not the one C4 installed '
+          '(sha256 $NEW): nothing changed" >&2; exit 1 ;; esac\n')
+    s += UNPACK + unpack('HOST_CONF', c['live'])
+    s += f'# the host config of the go-live: the Docker set {LIVE[0]}, label {LIVE[1]}\n'
+    s += 'put /etc/liveapp-ci/host.conf 0644 HOST_CONF\necho "DONE: /etc/liveapp-ci/host.conf sha256 $(hc)"\n'
+    return s
+
+
+def undo_text(c):
+    rs = c['rs']
+    s = HEAD % ('uo', 'root-undo.sh: the way back of the D81 docker change (PLAN 5)', rs, c['old_sha'], c['new_sha'],
+                c['live_sha'])
+    s += ('case $(hc) in "$OLD"|"$NEW"|"$LIVE") ;; *) echo "REFUSE /etc/liveapp-ci/host.conf is not the one before '
+          'the change, after it, or after the go-live: nothing changed" >&2; exit 1 ;; esac\n')
+    s += UNPACK + unpack('HOST_CONF', c['old'])
+    s += ('# each step runs; one that fails is named, and the exit is 1\n'
+          'bad=0\nfail() { echo "FAIL $*" >&2; bad=1; }\n')
+    s += '# (1) the host config as it was\nput /etc/liveapp-ci/host.conf 0644 HOST_CONF || fail /etc/liveapp-ci/host.conf\n'
+    s += ('# (3) the slot folder (dvitest then reads no answer: busy): its files go AS RS_USER, the empty folder by root\n'
+          'rm -f /etc/tmpfiles.d/ci-slots.conf || fail /etc/tmpfiles.d/ci-slots.conf\n'
+          'if [ -L /run/ci-slots ]; then fail "/run/ci-slots is a symlink: left as it is"\n'
+          'elif [ -d /run/ci-slots ] && [ ! -L /run/ci-slots ]; then\n'
+          f"  runuser -u {rs} -- sh -c 'cd /run/ci-slots || exit 1; rm -f broker.sock || exit 1; "
+          "if [ -L granted ]; then rm -f granted; elif [ -d granted ]; then rm -f -- granted/* && rmdir granted; fi' "
+          '|| fail "/run/ci-slots: its files"\n'
+          '  rmdir /run/ci-slots || fail /run/ci-slots\n'
+          'fi\n')
+    s += '# (4) the canaries, each AS its user, and the marker\n'
+    s += ''.join(f'runuser -u {who} -- rm -f -- {p} || fail {p}\n' for who, p in c['canaries'])
+    s += 'rm -f /etc/.wall-host-marker || fail /etc/.wall-host-marker\n'
+    if c['apparmor'] is not None:
+        s += (f'# (6) the AppArmor profile\nif [ -e {PROFILE} ]; then apparmor_parser -R {PROFILE} || fail "unload {PROFILE}"; fi\n'
+              f'rm -f {PROFILE} || fail {PROFILE}\n')
+    s += ('[ "$bad" = 0 ] || { echo "UNDO INCOMPLETE: the steps named FAIL above did not finish; the others did" >&2; '
+          'exit 1; }\n')
+    s += f'echo "DONE: /etc/liveapp-ci/host.conf sha256 $(hc); the {c["dvtest"]} user, its slice and the cgroup reaper stay"\n'
+    return s
+
+
+def render(argv):
+    new_path, cfg_path, out = argv[:3]
+    out = os.path.realpath(out)
+    if not SAFE.fullmatch(out):
+        raise Refuse(f'OUT_DIR {out}: want a path of letters, digits and ._/- only (the operator\'s line carries it)')
+    bc = budget()
+    old_bytes = read(HOST_CONF)
+    try:
+        old = bc.parse_host(old_bytes, HOST_CONF)
+    except bc.Refuse as e:
+        raise Refuse(str(e))
+    rs, run = old['RS_USER'], old['RUN_USER']
+    if not re.fullmatch(r'[a-z_][a-z0-9_-]{0,31}', rs):
+        raise Refuse(f'{HOST_CONF}: RS_USER [{rs}] is not a user name (the operator\'s line carries it)')
+    if euid() == 0 or euid() != uid_of(rs):
+        raise Refuse(f'run d81-root as {rs} (RS_USER), never as root: it renders, and root runs what it shows')
+    new_bytes = read(new_path)
+    try:
+        new = bc.parse_host(new_bytes, new_path)
+    except bc.Refuse as e:
+        raise Refuse(str(e))
+    for k in ('RUN_USER', 'RS_USER'):
+        if new.get(k) != old[k]:
+            raise Refuse(f'{new_path}: {k} must stay {old[k]}, got [{new.get(k, "")}]')
+    u = new.get('DVTEST_USER', '')
+    if not re.fullmatch(r'[a-z_][a-z0-9_-]{0,31}', u):
+        raise Refuse(f'{new_path}: want DVTEST_USER, the user dvitest runs as')
+    if u in (rs, run, 'root'):
+        raise Refuse(f'{new_path}: DVTEST_USER {u} is {"root" if u == "root" else "RS_USER" if u == rs else "RUN_USER"}: '
+                     f'the change makes its home 0700 and ends its linger; name a user of its own')
+    uid = uid_of(u)
+    if uid is not None:
+        if uid == 0 or uid in (uid_of(rs), uid_of(run)):
+            raise Refuse(f'{new_path}: DVTEST_USER {u} exists with uid {uid}, root\'s, RS_USER\'s or RUN_USER\'s')
+        if uid < 1000:
+            print(f'd81-root: WARN DVTEST_USER {u} exists with uid {uid} (below 1000: a system account?); the change '
+                  f'makes its home 0700 and ends its linger', file=sys.stderr)
+    if new.get('DVITEST') not in ('on', 'off'):
+        raise Refuse(f'{new_path}: want DVITEST=on or off, got [{new.get("DVITEST", "")}]')
+    if not new.get('HOST_RESERVE_MIB', '').isdigit():
+        raise Refuse(f'{new_path}: want HOST_RESERVE_MIB, the MiB kept for the host')
+    try:
+        with open(cfg_path, 'rb') as f:
+            cfg = tomllib.load(f)
+    except (OSError, tomllib.TOMLDecodeError) as e:
+        raise Refuse(f'the config {cfg_path} cannot be read ({e})')
+    chk = bc.Check()
+    s = bc.slots(chk, cfg)
+    if s:
+        bc.agree(chk, cfg, new, s)
+    if not s or chk.red:
+        raise Refuse(f'budget-check: {cfg_path} cannot be counted or is not {new_path}\'s (RED above): nothing rendered')
+    bad = cutover(new, cfg, bc)
+    if bad:
+        raise Refuse(f'{new_path} and {cfg_path} are not the approved cutover (PLAN C1, split X): {"; ".join(bad)}: '
+                     f'nothing rendered')
+    con, _, cpu, mem = s
+    live_bytes, live = go_live(new_bytes, new)
+    try:
+        if bc.parse_host(live_bytes, 'the go-live') != live:
+            raise bc.Refuse('the go-live host config does not read as the new one with the Docker set\'s name and label')
+    except bc.Refuse as e:
+        raise Refuse(str(e))
+    apparmor = read(argv[4]) if len(argv) == 5 else None
+    if apparmor is not None and includes(apparmor):
+        raise Refuse(f'{argv[4]}: an include from outside {APPARMOR_DIR}, which apparmor_parser would load and the '
+                     f'shown text does not hold, or a line where this check cannot tell: '
+                     f'{"; ".join(includes(apparmor))}: nothing rendered')
+    c = dict(old=old_bytes, new=new_bytes, live=live_bytes, old_sha=sha(old_bytes), new_sha=sha(new_bytes),
+             live_sha=sha(live_bytes), rs=rs, run=run, dvtest=u,
+             cpu=cpu, mem=mem, apparmor=apparmor, slice=bc.slice_text(con, mem, nproc()),
+             tmpfiles=f'd /run/ci-slots 2750 {rs} {u} -\nd /run/ci-slots/granted 0700 {rs} {rs} -\n',
+             canaries=((u, f'/home/{u}/.wall-canary'), (run, f'/home/{run}/.wall-canary'),
+                       (rs, f'/home/{rs}/.config/runner/.wall-canary')),
+             reaper=read(os.path.join(LD, 'sbin', 'dvt-reaper')),
+             units=[(n, read(os.path.join(LD, 'config', n)).decode().replace('@RS_USER@', rs)) for n in UNITS])
+    texts = [(name, f(c).encode('utf-8', 'surrogateescape'))
+             for name, f in (('root-change.sh', change_text), ('root-live.sh', live_text), ('root-undo.sh', undo_text))]
+    for name, data in texts:
+        with open(os.path.join(out, name), 'wb') as f:
+            f.write(data)
+    for name, data in texts:
+        print(f'{os.path.join(out, name)}: {name} sha256 {sha(data)}')
+    (ch, chs), (lv, lvs), (ud, uds) = ((os.path.join(out, n), sha(d)) for n, d in texts)
+    print(f'\nThe small lane (set {SMALL}) takes the jobs labelled {new["SMALL_LABEL"]}, from SMALL_LABEL: compare it '
+          f'with the plan before you run the change.')
+    print(f'\nOnly on this host, run the change as an operator with sudo. The line has {rs} read {ch} (a regular file '
+          f'of at most 1 MiB only) into a folder only root can write, checks the copy\'s sha256 against the one above, '
+          f'shows you that copy, and runs it only when you type yes:\n  {operator_line(ch, chs, rs)}\n'
+          f'Only at D4 (the go-live: the Docker set {LIVE[0]}, label {LIVE[1]}), run the go-live the same way (it '
+          f'shows {lv} and asks):\n  {operator_line(lv, lvs, rs)}\n'
+          f'Only to go back, run the undo the same way (it shows {ud} and asks):\n  {operator_line(ud, uds, rs)}')
+
+
+def check(cfg_path):
+    """--check CONFIG (C5, before C6): the installed CONFIG and /etc's host config are THE APPROVED CUTOVER and agree
+    (budget-check's slots and agree): the values C1 checked are the ones installed"""
+    bc = budget()
+    try:
+        keys = bc.parse_host(read(HOST_CONF), HOST_CONF)
+    except bc.Refuse as e:
+        raise Refuse(str(e))
+    if euid() == 0 or euid() != uid_of(keys['RS_USER']):
+        raise Refuse(f'run d81-root --check as {keys["RS_USER"]} (RS_USER)')
+    try:
+        with open(cfg_path, 'rb') as f:
+            cfg = tomllib.load(f)
+    except (OSError, tomllib.TOMLDecodeError) as e:
+        raise Refuse(f'the config {cfg_path} cannot be read ({e})')
+    chk = bc.Check()
+    s = bc.slots(chk, cfg)
+    if s:
+        bc.agree(chk, cfg, keys, s)
+    for b in cutover(keys, cfg, bc):
+        chk.that(False, '', f'not the approved cutover: {b}')
+    print(f'GREEN: {cfg_path} and {HOST_CONF} are the approved cutover (PLAN C1, split X)' if s and not chk.red
+          else f'RED: {cfg_path} and {HOST_CONF} are not the approved cutover: do not enable runscaler')
+    return 0 if s and not chk.red else 1
+
+
+def main(argv):
+    if len(argv) == 2 and argv[0] == '--check':
+        try:
+            return check(argv[1])
+        except Refuse as e:
+            print(f'd81-root: REFUSE {e}', file=sys.stderr)
+            return 1
+    if not (len(argv) == 3 or (len(argv) == 5 and argv[3] == '--apparmor')) or not os.path.isdir(argv[2]):
+        print('usage: d81-root NEW_HOST_CONF CONFIG OUT_DIR [--apparmor PROFILE]  (OUT_DIR: a folder) | --check CONFIG',
+              file=sys.stderr)
+        return 2
+    try:
+        render(argv)
+    except Refuse as e:
+        print(f'd81-root: REFUSE {e}', file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

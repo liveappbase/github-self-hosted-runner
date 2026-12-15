@@ -1,0 +1,16 @@
+# systemd SYSTEM unit (root): installed as /etc/systemd/system/dvt-check.socket by the D81 root change, which sets
+# SocketGroup to the host config's RS_USER (the user that runs runscaler, whose broker asks). One connection, one answer: each
+# accepted connection starts dvt-check@.service (Accept=yes); at most 4 at once.
+[Unit]
+Description=dvt-reaper --check: is this cgroup the ControlGroup of dvtest's unit dvt-<run-id>.scope
+
+[Socket]
+ListenStream=/run/dvt-check.sock
+SocketUser=root
+SocketGroup=@RS_USER@
+SocketMode=0660
+Accept=yes
+MaxConnections=4
+
+[Install]
+WantedBy=sockets.target

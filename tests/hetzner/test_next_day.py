@@ -52,21 +52,22 @@ import tarfile
 import time
 import unittest
 
-from tests.hetzner.support import REPO, Pool, healthz, needs_container, sha256_file
+from tests.hetzner.support import REPO, Pool, healthz, needs_container, rs_url, runscaler_pins, sha256_file
 from tests.hetzner.test_render import WAYBACK_MARK, way_back
 
 README = os.path.join(REPO, 'linux-docker', 'README.md')
 PIMG = os.path.join(REPO, 'linux-docker', 'setup', 'pool-image.sh')
 SECTION = '\n## runscaler: the release this one pins, and the way back\n'
 LINE = r"ssh <RS_USER>@<host> '(bash -s -- [^']*)' < linux-docker/(setup/pool-image\.sh)"
-PINNED, WAYBACK = '0.22.0', '0.12.0'
+PINNED, WAYBACK = runscaler_pins()['PINNED'], runscaler_pins()['WAYBACK']    # 03's (a pin edit is no test edit)
+NOT_RUNNING = 'v%s is not running' % PINNED                                    # the answer's words (README, the check)
+NOT_RUNNING_RE = r'^ANSWER %s: ' % re.escape(NOT_RUNNING)
 MAIN, SMALL = 'linux-ci-main', 'linux-ci-small'          # host.conf.example's set names
 RB = "'/home/ci-rs/bin/runner'"                           # host.conf.example's RS_USER's ~/bin/runner, shell-quoted
 START = calendar.timegm((2026, 11, 7, 10, 0, 0, 0, 0, 0))  # runscaler's ActiveEnterTimestamp: the step's restart
 DAY = 86400                                               # the check's clock: the next day (home's AGE)
 PID = 101
 WBDL = 'runner-v%s-linux-amd64.tar.gz' % WAYBACK
-URL = 'https://github.com/ysya/runscaler/releases/download/v%s/runner-linux-amd64.tar.gz'
 SVC = "Service definition predates this runner's template (log directory, lock access, stop timeout)"
 PROTECTED = 'protected a job GitHub had assigned (the fix at work)'
 ACTIONS = 'https://pipelinesghubeus6.actions.githubusercontent.com/Xf3kQ9vLm2nRt7wYc4bJ8hZ1sD6pG0aEu5iKoN/'
@@ -408,7 +409,7 @@ def records_shown(r):
 
 def way_back_lines():
     """The way back's two lines, as the step's NEXT prints them (test_the_runscaler_step's Forward)."""
-    return ['  mkdir -p ~/build/dl && curl -fsSL -o ~/build/dl/%s %s' % (WBDL, URL % WAYBACK),
+    return ['  mkdir -p ~/build/dl && curl -fsSL -o ~/build/dl/%s %s' % (WBDL, rs_url(WAYBACK)),
             '  pool-image.sh runscaler %s' % WAYBACK]
 
 
@@ -441,7 +442,7 @@ class Readme(unittest.TestCase):
         """Each answer by its words, with what to do; the WARN expected, its fix and `runner update` never run."""
         s = step3()
         for w in ('`the fix works`', '`with one retry`', '`not measured yet`', '`look again in an hour`',
-                  '`the way back`', '`v0.22.0 is not running`', '`no process`', '`no log`',
+                  '`the way back`', '`%s`' % NOT_RUNNING, '`no process`', '`no log`',
                   '`changed during the check`', '`%s`' % PROTECTED, 'Nothing to do', 'the next day', 'in an hour',
                   'over an hour', "the way back's two lines", 'only reads', 'no lock'):
             self.assertIn(w, s)
@@ -463,7 +464,7 @@ class Readme(unittest.TestCase):
         order = re.search(r'(?m)^   The answers, in this order[^\n]*\n((?:   - [^\n]*\n?)+)', s)
         self.assertIsNotNone(order, s)
         got = re.findall(r'(?m)^   - `([^`]+)`', order.group(1))
-        self.assertEqual(got, ['no process', 'changed during the check', 'starting', 'v0.22.0 is not running',
+        self.assertEqual(got, ['no process', 'changed during the check', 'starting', NOT_RUNNING,
                                'does not serve', 'no log', "the step's start is not known", 'the way back',
                                'a job may have been cut', 'look again in an hour', 'the fix works',
                                'not measured yet'])
@@ -590,7 +591,7 @@ class Answers(unittest.TestCase):
                 r = check(self, home(self, log, exe))
                 self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
                 a = answer(self, r)
-                self.assertRegex(a, r'^ANSWER v0\.22\.0 is not running: ')
+                self.assertRegex(a, NOT_RUNNING_RE)
                 if exe == 'wayback':
                     self.assertIn('After the way back, v%s is right' % WAYBACK, a)
                 self.assertIn(name, a)
@@ -937,8 +938,8 @@ class Answers(unittest.TestCase):
         for name, exe, age, want in (('an unknown binary, 5 s', 'other', 5, r'^ANSWER starting: '),
                                      ('no binary to read, 5 s', 'none', 5, r'^ANSWER starting: '),
                                      ('control: an unknown binary, a day', 'other', DAY,
-                                      r'^ANSWER v0\.22\.0 is not running: '),
-                                     ('control: v0.12.0, 5 s', 'wayback', 5, r'^ANSWER v0\.22\.0 is not running: ')):
+                                      NOT_RUNNING_RE),
+                                     ('control: the way back, 5 s', 'wayback', 5, NOT_RUNNING_RE)):
             with self.subTest(name):
                 r = check(self, home(self, log, exe, age=age))
                 self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
@@ -956,7 +957,7 @@ class Answers(unittest.TestCase):
         stuck, _ = retries(1000, A, 1000 + 3700)
         for name, log, exe, curl, want in (
                 ('not running, not serving', new_start(), 'other', dict(healthz=None),
-                 r'^ANSWER v0\.22\.0 is not running: '),
+                 NOT_RUNNING_RE),
                 ('not serving, no log', None, 'pinned', dict(healthz=None), r'^ANSWER does not serve: '),
                 ('the way back, a cut', down + cut + stuck, 'pinned', {}, r'^ANSWER the way back: '),
                 ('a cut, an open error', down + cut + dereg(1000, A, '5s'), 'pinned', {},
@@ -1138,7 +1139,7 @@ class V022(unittest.TestCase):
         with self.subTest('the way-back stub'):
             r, a = self.run_(over, exe='wayback')
             self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-            self.assertRegex(a, r'^ANSWER v0\.22\.0 is not running: ')
+            self.assertRegex(a, NOT_RUNNING_RE)
             self.assertNotIn('\n  start failures: ', r.stdout)
 
     def test_per_set(self):

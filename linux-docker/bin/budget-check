@@ -1,0 +1,535 @@
+# budget-check: RS_USER's; run as python3 -I ~/build/bin/budget-check (no #! line: tools/release-check, syntax)
+"""budget-check [--reserve MIB] CONFIG [HOST_CONF] | [--reserve MIB] --live — RS_USER's read-only check of the slot
+budget (the D81 docker plan, A6, PLAN 3.2).
+CONFIG: a rendered config (03's `preview`, or an installed one), checked against the runscaler this release pins (03's
+BIN_SHA) and HOST_CONF, the host config CONFIG was rendered from (default /etc/liveapp-ci/host.conf): C2 and B4 name
+the NEW host config, before the root change installs it. Its RUN_USER and RS_USER must be /etc's.
+--live: RS_USER's config.toml against the installed ~/bin/runner, and the live limits.
+--reserve MIB: the MiB kept for the host when the host config has no HOST_RESERVE_MIB (the way back's step 3: the host
+config of before the change has none; the operator gives the approved one); with a host config that has one, it must
+be that value (RED otherwise).
+A set's slot is its resolved docker cpu and memory (the top [docker] under the set's own), plus dind-cpu and
+dind-memory on a Docker set; the largest slot is the largest cpu and the largest memory of any set. RED (exit 1):
+- a set with no whole-number cpu or memory (never read as 0); a dind set whose dind-cpu or dind-memory is not a whole
+  number above 0 (the fork reads 0 as no limit);
+- concurrent x the largest cpu above nproc; concurrent x the largest memory + the host config's HOST_RESERVE_MIB
+  (or --reserve) above MemTotal; no reserve at all;
+- the sum of max-runners above concurrent, or the host config's DVITEST=on, while the runscaler is not in 03's
+  ADVERTISING (the releases that tell GitHub only the slots free now, and serve dvitest);
+- a set with priority "high" whose resolved tart pool-size ([tart] under [scaleset.tart]) is above 0;
+- the config not the host config's: its sets not MAIN_SET, the EXTRA<n>_SET and SMALL_SET; daemon-mode "dind" on
+  a set the host config does not mark EXTRA<n>_DOCKER=yes, or not on one it marks; [slots] without a DVITEST line, or
+  none with one; its dvitest not DVITEST; its slot-cpus or slot-memory-mib not the largest slot;
+- live, with a DVITEST line: dvtest's slice drop-in (DROPIN) not the root change's text (slice_text); when dvtest has a
+  session (the slice's cgroup is there; linger is off, so often it is not), the slice not MemorySwapMax=0, MemoryMax =
+  concurrent x the slot memory, CPUQuota = nproc x 100% (memory.swap.max, memory.max, cpu.max); a dvt-*.scope in it
+  whose cpu.max or memory.max is missing, unreadable, max or above the slot; a part of the slice that cannot be walked.
+  Live: a CI container on D1 (runner: managed-by=runner; daemon: runscaler.dind-managed=true; one both name is counted
+  once) with no cpu or memory limit or one above the slot, docker's request AND the kernel's: the cpu.max and
+  memory.max of the CONTAINER's own cgroup (docker-<Id>.scope, its full id from docker inspect), which its pid's
+  /proc/<pid>/cgroup must be in or below (the dind image moves the daemon's pid into <container>/init, which has no
+  limits); never a limit above the container (that is D1's whole budget); the runner and the daemon of one DinD job
+  (one runscaler.dind-instance) above one slot together, by docker's request or by the kernel's; D1 not answering. A
+  container that exited or was removed between the list and the inspect is not judged (said); one still listed and not
+  inspected is RED, and so is one not inspected when the second list does not answer (only a list that answers shows
+  a container gone). A CI job may also end after the inspect called it Running: when its /proc/<pid>/cgroup or its
+  cgroup's limits cannot be read, a refresh (docker inspect, then a docker ps that answers) that shows it exited or
+  gone means not judged (said); still running, or a refresh that fails, is RED; a limit that reads wrong is RED.
+It prints the dvitest slot and the dvtest slice the root change makes. It writes nothing, and runs as RS_USER only
+(REFUSE otherwise). Usage error: exit 2."""
+import hashlib
+import json
+import os
+import pwd
+import re
+import subprocess
+import sys
+import tomllib
+from fractions import Fraction
+
+HOST_CONF = '/etc/liveapp-ci/host.conf'
+DROPIN = '/etc/systemd/system/user-%d.slice.d/50-dvtest.conf'   # dvtest's slice drop-in, the root change's
+S03 = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), 'setup', '03-runscaler.sh')
+PROCFS = '/proc'
+CGROOT = '/sys/fs/cgroup'
+HOMES = '/home'
+MIB = 1024 * 1024
+LINE = re.compile(r'([A-Z][A-Z0-9_]*)=([A-Za-z0-9][A-Za-z0-9._:/-]*)')
+LABELS = ('managed-by=runner', 'runscaler.dind-managed=true')
+INSTANCE = 'runscaler.dind-instance'     # the fork's label of one DinD job's runner and daemon
+SOCK = []
+
+
+def nproc():
+    return len(os.sched_getaffinity(0))
+
+
+def uid_of(name):
+    return pwd.getpwnam(name).pw_uid
+
+
+def euid():
+    return os.geteuid()
+
+
+def docker(args):
+    try:
+        p = subprocess.run(['docker'] + args, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return 1, ''
+    return p.returncode, p.stdout
+
+
+class Refuse(Exception):
+    pass
+
+
+def parse_host(data, where):
+    """host config BYTES -> {KEY: value}, read as 03's bash reader reads it: lines split at \\n only (a CR stays in its
+    line), an empty or # line skipped, any other line KEY=value, each key once"""
+    keys = {}
+    lines = data.split(b'\n')
+    if lines[-1] == b'':
+        lines.pop()
+    for raw in lines:
+        if raw == b'' or raw.startswith(b'#'):
+            continue
+        line = raw.decode('ascii', 'replace')
+        m = LINE.fullmatch(line)
+        if not m or m.group(1) in keys:
+            raise Refuse(f'the host config {where}: want KEY=value once, got [{line}]')
+        keys[m.group(1)] = m.group(2)
+    for k in ('RUN_USER', 'RS_USER'):
+        if k not in keys:
+            raise Refuse(f'the host config {where} lacks {k}')
+    return keys
+
+
+def host_conf(path=None):
+    path = path or HOST_CONF
+    try:
+        with open(path, 'rb') as f:
+            data = f.read()
+    except OSError as e:
+        raise Refuse(f'the host config {path} cannot be read ({e.strerror})')
+    return parse_host(data, path)
+
+
+def slice_text(con, mem, n):
+    """dvtest's slice drop-in (PLAN 3.2): the root change writes it, --live reads it back"""
+    return f'[Slice]\nMemorySwapMax=0\nMemoryMax={con * mem}M\nCPUQuota={n * 100}%\n'
+
+
+def pins():
+    try:
+        with open(S03) as f:
+            text = f.read()
+    except OSError as e:
+        raise Refuse(f'{S03} cannot be read ({e.strerror}): its BIN_SHA and ADVERTISING are this check\'s data')
+    b = re.findall(r'^BIN_SHA=([0-9a-f]{64})$', text, re.M)
+    a = re.findall(r'^ADVERTISING="([0-9a-f ]*)"$', text, re.M)
+    if len(b) != 1 or len(a) != 1:
+        raise Refuse(f'{S03} has not one BIN_SHA=<64 hex> line and one ADVERTISING="..." line')
+    return b[0], set(a[0].split())
+
+
+def whole(v):
+    return isinstance(v, int) and not isinstance(v, bool) and v >= 0
+
+
+class Check:
+    def __init__(self):
+        self.red = 0
+
+    def that(self, good, ok, bad):
+        if good:
+            print('OK   ' + ok)
+        else:
+            self.red += 1
+            print('RED ' + bad)
+
+
+def mem_total_mib(c):
+    try:
+        with open(os.path.join(PROCFS, 'meminfo')) as f:
+            m = re.search(r'^MemTotal:\s+([0-9]+) kB$', f.read(), re.M)
+    except OSError:
+        m = None
+    if not m:
+        c.that(False, '', f'MemTotal cannot be read from {PROCFS}/meminfo')
+        return None
+    return int(m.group(1)) // 1024
+
+
+def table(t, k):
+    return t.get(k) if isinstance(t.get(k), dict) else {}
+
+
+def slots(c, cfg):
+    """the config's sets -> (concurrent, sum of max-runners, largest cpu, largest memory MiB), or None"""
+    con = cfg.get('concurrent')
+    sets = cfg.get('scaleset')
+    if not whole(con) or not con or not isinstance(sets, list) or not sets:
+        c.that(False, '', 'the config has no whole-number concurrent above 0 or no [[scaleset]]')
+        return None
+    total, cpu, mem, good = 0, 0, 0, True
+    for s in sets:
+        name = s.get('name')
+        d = dict(table(cfg, 'docker'))
+        d.update(table(s, 'docker'))
+        ok = True
+        mx = s.get('max-runners')
+        if not whole(mx):
+            c.that(False, '', f'{name!r} has no whole-number max-runners')
+            ok = False
+        else:
+            total += mx
+        for k in ('cpu', 'memory'):
+            if not whole(d.get(k)) or not d[k]:
+                c.that(False, '', f'{name!r} has no docker.{k}: its slot cannot be counted')
+                ok = False
+        dind = d.get('daemon-mode') == 'dind'
+        if dind:
+            for k in ('dind-cpu', 'dind-memory'):
+                if not whole(d.get(k)) or not d[k]:
+                    c.that(False, '', f'{name!r}: docker.{k} is {d.get(k)!r}, want a whole number above 0 (none or 0: the '
+                                      f'daemon has no limit): its slot cannot be counted')
+                    ok = False
+        tart = dict(table(cfg, 'tart'))
+        tart.update(table(s, 'tart'))
+        ps = tart.get('pool-size', 0)
+        if s.get('priority') == 'high' and whole(ps) and ps > 0:
+            c.that(False, '', f'{name!r}: priority high with pool-size {ps}: its pool would hold slots CI waits for')
+        if not ok:
+            good = False
+            continue
+        cpu = max(cpu, d['cpu'] + (d['dind-cpu'] if dind else 0))
+        mem = max(mem, d['memory'] + (d['dind-memory'] if dind else 0))
+    return (con, total, cpu, mem) if good else None
+
+
+def agree(c, cfg, keys, s):
+    """the config is the host config's (the header): its sets, its Docker sets, its [slots]"""
+    _, _, cpu, mem = s
+    sets = cfg.get('scaleset') or []
+    want = [keys.get('MAIN_SET')] + [keys[f'EXTRA{n}_SET'] for n in range(1, 10) if f'EXTRA{n}_SET' in keys] \
+        + [keys.get('SMALL_SET')]
+    marked = {keys[f'EXTRA{n}_SET'] for n in range(1, 10)
+              if f'EXTRA{n}_SET' in keys and keys.get(f'EXTRA{n}_DOCKER') == 'yes'}
+    names = [x.get('name') for x in sets]
+    c.that(sorted(map(str, names)) == sorted(map(str, want)), f'the sets are the host config\'s: {" ".join(map(str, names))}',
+           f'the config\'s sets [{" ".join(map(str, names))}] are not the host config\'s [{" ".join(map(str, want))}]')
+    for x in sets:
+        d = dict(table(cfg, 'docker'))
+        d.update(table(x, 'docker'))
+        dind = d.get('daemon-mode') == 'dind'
+        if dind != (x.get('name') in marked):
+            c.that(False, '', f'{x.get("name")!r}: daemon-mode {d.get("daemon-mode")!r}, and the host config '
+                              f'{"marks" if x.get("name") in marked else "does not mark"} it EXTRA<n>_DOCKER=yes')
+    sl, dv = cfg.get('slots'), keys.get('DVITEST')
+    if dv is None:
+        c.that(sl is None, '[slots]: none, and the host config has no DVITEST line',
+               'the config has [slots], and the host config has no DVITEST line')
+    elif not isinstance(sl, dict):
+        c.that(False, '', f'the host config has DVITEST={dv}, and the config has no [slots]')
+    else:
+        c.that(sl.get('dvitest') == dv, f'[slots] dvitest = {dv}', f'[slots] dvitest is {sl.get("dvitest")!r}, and the '
+                                                                   f'host config has DVITEST={dv}')
+        c.that(sl.get('slot-cpus') == cpu and sl.get('slot-memory-mib') == mem,
+               f'[slots] slot-cpus {cpu}, slot-memory-mib {mem}: the largest slot',
+               f'[slots] slot-cpus {sl.get("slot-cpus")!r}, slot-memory-mib {sl.get("slot-memory-mib")!r}, want the '
+               f'largest slot: {cpu}, {mem}')
+
+
+UNREADABLE = 'unreadable ('
+
+
+def read(path):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError as e:
+        return f'{UNREADABLE}{e.strerror})'
+
+
+def scope_limits(c, rel, cpu, mem):
+    """a dvt-*.scope's cpu.max and memory.max: set, readable, not above the slot"""
+    v = read(CGROOT + rel + '/cpu.max')
+    q = v.split()
+    good = len(q) == 2 and q[0].isdigit() and q[1].isdigit() and int(q[1]) > 0 and int(q[0]) <= cpu * int(q[1])
+    c.that(good, f'{rel}: cpu.max {v}', f'{rel}: cpu.max {v}, want set and at most {cpu} cpus')
+    v = read(CGROOT + rel + '/memory.max')
+    c.that(v.isdigit() and int(v) <= mem * MIB, f'{rel}: memory.max {v}',
+           f'{rel}: memory.max {v}, want set and at most {mem} MiB')
+
+
+def own_cgroup(pid, cid):
+    """the container CID's own cgroup (docker-<CID>.scope, systemd's driver; <CID>, cgroupfs's), the one its pid PID is
+    in or below (a dind daemon's pid is in <container>/init) -> (its path from CGROOT, None, False) or (None, why,
+    UNREAD): UNREAD when /proc/<PID>/cgroup could not be read or has no v2 line (its process may have exited)"""
+    try:
+        with open(os.path.join(PROCFS, str(pid), 'cgroup')) as f:
+            rel = [l[3:] for l in f.read().splitlines() if l.startswith('0::')]
+    except OSError as e:
+        return None, f'no cgroup ({e.strerror})', True
+    if len(rel) != 1:
+        return None, 'no cgroup v2 line', True
+    parts = rel[0].split('/')
+    at = [i for i, x in enumerate(parts) if cid and '/' not in cid and x in (f'docker-{cid}.scope', cid)]
+    if len(at) != 1:
+        return None, f'its pid {pid} is in {rel[0]}, not in or below its own cgroup docker-{cid[:12]}….scope', False
+    return '/'.join(parts[:at[0] + 1]), None, False
+
+
+def limits_at(rel):
+    """the cpu.max (cpus, a Fraction) and memory.max (bytes) of the cgroup REL -> (cpus or None, bytes or None, text,
+    UNREAD): None for max, missing or unreadable; UNREAD when either file could not be read"""
+    q, m = read(CGROOT + rel + '/cpu.max'), read(CGROOT + rel + '/memory.max')
+    qq = q.split()
+    cpus = (Fraction(int(qq[0]), int(qq[1])) if len(qq) == 2 and qq[0].isdigit() and qq[1].isdigit() and int(qq[1]) > 0
+            else None)
+    return (cpus, (int(m) if m.isdigit() else None), f'{rel}: cpu.max {q}, memory.max {m}',
+            any(v.startswith(UNREADABLE) for v in (q, m)))
+
+
+def ids_of():
+    """-> (the ids of the CI containers on D1, each once: runner by managed-by=runner, daemon by
+    runscaler.dind-managed=true), or None when D1 does not answer"""
+    ids = []
+    for label in LABELS:
+        rc, out = docker(SOCK + ['ps', '-q', '--filter', 'label=' + label])
+        if rc != 0:
+            return None
+        ids += [i for i in out.split() if i not in ids]
+    return ids
+
+
+def containers(c):
+    """the CI containers on D1 that run (docker inspect's JSON), each once -> [dict], or None (RED said). One that
+    exited or was removed between the list and the inspect is not judged (said); one still listed and not inspected
+    is RED."""
+    ids = ids_of()
+    if ids is None:
+        c.that(False, '', 'D1 does not answer (docker ps --filter label=...): the CI containers cannot be read')
+        return None
+    if not ids:
+        return []
+    rc, out = docker(SOCK + ['inspect'] + ids)
+    try:
+        got = json.loads(out) if out.strip() else []
+        if not isinstance(got, list) or not all(isinstance(x, dict) for x in got):
+            raise ValueError
+    except ValueError:
+        c.that(False, '', 'D1 does not answer docker inspect for the CI containers')
+        return None
+    seen = {}
+    for x in got:
+        i = x.get('Id')
+        if isinstance(i, str):
+            seen.update((k, x) for k in ids if i.startswith(k))
+    missing = [k for k in ids if k not in seen]
+    if missing:
+        now = ids_of()     # only a list that answers shows a container gone
+        if now is None:
+            c.that(False, '', f'cannot read D1: docker inspect did not answer for {" ".join(missing)} and docker ps '
+                              f'no longer answers, so whether they run is not known')
+            return None
+        for k in missing:
+            if k in now:
+                c.that(False, '', f'D1 does not answer docker inspect for container {k}, which it still lists')
+            else:
+                print(f'     container {k}: gone between the list and the inspect: not judged')
+    rows = []
+    for x in {id(v): v for v in seen.values()}.values():
+        st, hc, cf = x.get('State') or {}, x.get('HostConfig') or {}, x.get('Config') or {}
+        name = x.get('Name', '?')
+        if st.get('Running') is not True:
+            print(f'     container {name}: not running (exited since the list): not judged')
+            continue
+        nc, m, pid = hc.get('NanoCpus'), hc.get('Memory'), st.get('Pid')
+        if not all(isinstance(v, int) and not isinstance(v, bool) for v in (nc, m, pid)) or not pid:
+            c.that(False, '', f'D1 does not answer docker inspect for container {name}: no cpus, memory or pid')
+            continue
+        labels = cf.get('Labels') if isinstance(cf.get('Labels'), dict) else {}
+        rows.append(dict(id=x['Id'], name=name, nc=nc, mem=m, pid=pid, instance=labels.get(INSTANCE) or None))
+    return rows
+
+
+def ended(cid):
+    """after a read of the container CID that docker inspect called Running failed (/proc or its limits): a refresh ->
+    'exited' (docker inspect answers: not running), 'gone' (inspect does not find it and a docker ps that ANSWERS does
+    not list it), or None: still running, or the refresh failed, so not known (the caller's RED stands)"""
+    rc, out = docker(SOCK + ['inspect', cid])
+    try:
+        got = json.loads(out) if out.strip() else []
+        if not isinstance(got, list) or not all(isinstance(x, dict) for x in got):
+            raise ValueError
+    except ValueError:
+        return None
+    for x in got:
+        if x.get('Id') == cid:
+            st = x.get('State')
+            return 'exited' if rc == 0 and isinstance(st, dict) and st.get('Running') is False else None
+    now = ids_of()
+    if now is None or any(cid.startswith(k) for k in now):
+        return None
+    return 'gone'
+
+
+def fits(cpus, mem, cpu, slot_mem):
+    return cpus is not None and mem is not None and 0 < cpus <= cpu and 0 < mem <= slot_mem * MIB
+
+
+def live(c, keys, con, cpu, mem, n):
+    if 'DVITEST' in keys:
+        if 'DVTEST_USER' not in keys:
+            c.that(False, '', 'the host config has DVITEST and no DVTEST_USER: dvtest\'s slice cannot be found')
+        else:
+            uid = uid_of(keys['DVTEST_USER'])
+            want = slice_text(con, mem, n)
+            got = read(DROPIN % uid)
+            c.that(got + '\n' == want, f'dvtest slice drop-in {DROPIN % uid}: the root change\'s',
+                   f'dvtest slice drop-in {DROPIN % uid} is [{got}], want [{want.strip()}]')
+            sl = f'/user.slice/user-{uid}.slice'
+            if not os.path.isdir(CGROOT + sl):
+                print(f'     no dvtest session ({CGROOT}{sl} is not there; linger is off): the slice is judged by its '
+                      f'drop-in; its live limits are read once it starts')
+            else:
+                for f, w in (('memory.swap.max', '0'), ('memory.max', str(con * mem * MIB)),
+                             ('cpu.max', f'{n * 100000} 100000')):
+                    got = read(CGROOT + sl + '/' + f)
+                    c.that(got == w, f'dvtest slice {f} {got}', f'dvtest slice {sl}: {f} is {got}, want {w}')
+                found, errs = 0, []
+                for root, dirs, _ in os.walk(CGROOT + sl, onerror=errs.append):
+                    for d in sorted(dirs):
+                        if d.startswith('dvt-') and d.endswith('.scope'):
+                            found += 1
+                            scope_limits(c, os.path.join(root, d)[len(CGROOT):], cpu, mem)
+                for e in errs:
+                    c.that(False, '', f'dvtest slice: {e.filename} cannot be walked ({e.strerror}): a dvt-*.scope there '
+                                      f'is not read')
+                print(f'     {found} dvitest scope{"" if found == 1 else "s"} read')
+    global SOCK
+    SOCK = ['-H', f'unix:///home/{keys["RUN_USER"]}/run/docker.sock']   # D1's shared socket (runner-start's SOCK)
+    rows = containers(c)
+    if rows is None:
+        return
+    groups = {}
+    for r in rows:
+        nc, m = r['nc'], r['mem']
+        c.that(0 < nc <= cpu * 10 ** 9 and 0 < m <= mem * MIB, f'container {r["name"]}: {nc / 1e9:g} cpus, {m // MIB} MiB',
+               f'container {r["name"]}: {nc / 1e9:g} cpus, {m} bytes (0: no limit), want set and at most {cpu} cpus, '
+               f'{mem} MiB')
+        rel, why, unread = own_cgroup(r['pid'], r['id'])
+        r['k'] = (None, None)
+        if rel is not None:
+            kc, km, what, unread = limits_at(rel)
+        if unread:      # a CI job may end after the inspect: only a refresh that answers says so
+            e = ended(r['id'])
+            if e:
+                print(f'     container {r["name"]}: {e} since the inspect ({why if rel is None else what}): not judged')
+                continue
+        if rel is None:
+            c.that(False, '', f'container {r["name"]}: {why}')
+        else:
+            r['k'] = (kc, km)
+            c.that(fits(kc, km, cpu, mem), f'container {r["name"]}: its own cgroup {what}',
+                   f'container {r["name"]}: its own cgroup {what}, want set, readable and at most {cpu} cpus, {mem} MiB')
+        if r['instance']:
+            groups.setdefault(r['instance'], []).append(r)
+    for i, rs in sorted(groups.items()):    # THE DIND INSTANCE: its runner and daemon together in one slot
+        nc, m = sum(r['nc'] for r in rs), sum(r['mem'] for r in rs)
+        c.that(nc <= cpu * 10 ** 9 and m <= mem * MIB, f'dind instance {i}: {nc / 1e9:g} cpus, {m // MIB} MiB together',
+               f'dind instance {i}: {" + ".join(r["name"] for r in rs)} ask {nc / 1e9:g} cpus, {m // MIB} MiB together, '
+               f'want one slot: at most {cpu} cpus, {mem} MiB')
+        if all(None not in r['k'] for r in rs):
+            kc, km = sum(r['k'][0] for r in rs), sum(r['k'][1] for r in rs)
+            c.that(kc <= cpu and km <= mem * MIB, f'dind instance {i}: its cgroups {float(kc):g} cpus, {km // MIB} MiB '
+                                                  f'together',
+                   f'dind instance {i}: its cgroups allow {float(kc):g} cpus, {km // MIB} MiB together, want one slot: at '
+                   f'most {cpu} cpus, {mem} MiB')
+    print(f'     {len(rows)} CI containers read')
+
+
+def main(argv):
+    given = None
+    if argv[:1] == ['--reserve']:
+        if len(argv) < 3 or not re.fullmatch(r'[0-9]{1,9}', argv[1]):
+            print('usage: budget-check [--reserve MIB] CONFIG [HOST_CONF] | [--reserve MIB] --live', file=sys.stderr)
+            return 2
+        given, argv = argv[1], argv[2:]
+    if argv == ['--live']:
+        mode = 'live'
+    elif 1 <= len(argv) <= 2 and not any(a.startswith('-') for a in argv):
+        mode = 'render'
+    else:
+        print('usage: budget-check [--reserve MIB] CONFIG [HOST_CONF] | [--reserve MIB] --live', file=sys.stderr)
+        return 2
+    c = Check()
+    try:
+        keys = host_conf()
+        if mode == 'render' and len(argv) == 2:
+            named = host_conf(argv[1])
+            for k in ('RUN_USER', 'RS_USER'):
+                if named.get(k) != keys[k]:
+                    raise Refuse(f'the host config {argv[1]}: {k} must be {HOST_CONF}\'s {keys[k]}, got [{named.get(k)}]')
+            keys = named
+            print(f'     the host config: {argv[1]} (the one CONFIG was rendered from)')
+        if euid() != uid_of(keys['RS_USER']):
+            raise Refuse(f'run budget-check as {keys["RS_USER"]} (RS_USER), whose files it reads')
+        bin_sha, advertising = pins()
+        cfgfile = argv[0] if mode == 'render' else f'{HOMES}/{keys["RS_USER"]}/.config/runner/config.toml'
+        try:
+            with open(cfgfile, 'rb') as f:
+                cfg = tomllib.load(f)
+        except (OSError, tomllib.TOMLDecodeError) as e:
+            raise Refuse(f'the config {cfgfile} cannot be read ({e})')
+        runs = bin_sha
+        if mode == 'live':
+            try:
+                with open(f'{HOMES}/{keys["RS_USER"]}/bin/runner', 'rb') as f:
+                    runs = hashlib.sha256(f.read()).hexdigest()
+            except OSError as e:
+                raise Refuse(f'~/bin/runner cannot be read ({e.strerror})')
+    except Refuse as e:
+        print(f'budget-check: REFUSE {e}', file=sys.stderr)
+        return 1
+    reserve = keys.get('HOST_RESERVE_MIB', '')
+    if 'HOST_RESERVE_MIB' not in keys and given is not None:
+        reserve = given
+        print(f'     the reserve: {given} MiB, from --reserve (the host config has no HOST_RESERVE_MIB)')
+    elif given is not None and given != reserve:
+        c.that(False, '', f'--reserve {given} is not the host config\'s HOST_RESERVE_MIB={reserve}')
+    if not reserve.isdigit():
+        c.that(False, '', f'the host config has no whole-number HOST_RESERVE_MIB (the MiB kept for the host), got '
+                          f'[{reserve}]; a host config of before the change has none: give the approved one with '
+                          f'--reserve MIB')
+    s = slots(c, cfg)
+    n = nproc()
+    total = mem_total_mib(c)
+    if s:
+        con, mx, cpu, mem = s
+        print(f'     dvitest slot: {cpu} cpus, {mem} MiB')
+        print(f'     dvtest slice: MemorySwapMax=0 MemoryMax={con * mem}M CPUQuota={n * 100}%')
+        c.that(con * cpu <= n, f'cpu: {con} x {cpu} = {con * cpu} <= {n}', f'cpu: {con} x {cpu} = {con * cpu} > {n} (nproc)')
+        if total is not None and reserve.isdigit():
+            need = con * mem + int(reserve)
+            c.that(need <= total, f'memory: {con} x {mem} + {reserve} = {need} MiB <= {total} MiB',
+                   f'memory: {con} x {mem} + {reserve} = {need} MiB > {total} MiB (MemTotal)')
+        adv = runs in advertising
+        if mx > con:
+            c.that(adv, f'max-runners add up to {mx} > concurrent {con}: the runscaler (sha256 {runs[:12]}) advertises',
+                   f'max-runners add up to {mx} > concurrent {con}, and the runscaler (sha256 {runs[:12]}) is not in 03\'s '
+                   f'ADVERTISING: it would tell GitHub slots that are not free')
+        if keys.get('DVITEST') == 'on':
+            c.that(adv, f'DVITEST=on: the runscaler (sha256 {runs[:12]}) serves dvitest',
+                   f'DVITEST=on, and the runscaler (sha256 {runs[:12]}) is not in 03\'s ADVERTISING: it has no slot pool')
+        agree(c, cfg, keys, s)
+        if mode == 'live':
+            live(c, keys, con, cpu, mem, n)
+    print('GREEN' if not c.red else f'RED ({c.red})')
+    return 1 if c.red else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,626 @@
+# dvt-reaper: ROOT's; run as /usr/bin/python3 -I /usr/local/sbin/dvt-reaper (no #! line: tools/release-check, syntax)
+# dvt-reaper [--older-than SEC] | --check — ROOT, installed as /usr/local/sbin/dvt-reaper by the D81's root change
+# (linux-docker/setup/d81-root). Python 3 stdlib only: it opens hostile files with O_NOFOLLOW|O_NONBLOCK and an
+# fstat, as runner-release.sh's rr_read does (bash has no such open). The file is 0644 with no #! line, so a person
+# runs it through python3, for example D2d's drill (a pass with a bound of 60 s):
+#   sudo /usr/bin/python3 -I /usr/local/sbin/dvt-reaper --older-than 60
+# The drill kills a claim older than 3 min and keeps one made less than 30 s before. An age counts from the dir's FIRST
+# SIGHT, which is the START time of the pass that first sees it: up to PASS_S (20 s) BEFORE the dir is made (a pass that
+# saw it as it walked), or after it by up to the timer's 1 min and AccuracySec=5s (the 3 min allow PASS_S more: 85 s).
+# The fresh claim: with no wait, it is under 30 s + PASS_S old at the drill. The drill waits (at most LOCK_WAIT_S, 30 s)
+# only for a pass that still runs at its line and holds THE LOCK; no pass after the one that first saw the claim can
+# have started yet (the timer's next pass starts a minute after it), so the claim is at most that pass's run old
+# (TimeoutStartSec, 30 s), or not yet seen. Both are under the drill's 60 s.
+#
+# THE PASS (dvt-reaper.timer, every minute; dvt-reaper.service, TimeoutStartSec=30s): walks the cgroup tree of
+# dvtest's slice, CGROOT/user.slice/user-<DVTEST_UID>.slice, never the unit list. EACH DIR IS OPENED ONCE, relative to
+# its parent's fd, O_DIRECTORY|O_NOFOLLOW at every component from CGROOT down (a symlink anywhere is not walked); its
+# inode (fstat), cgroup.events, cpu.max, memory.max and cgroup.type are read through that fd, and it is killed through
+# that fd: a dir replaced while it is judged is judged and killed as the one that was opened. A dir is acted on only
+# when its name is exactly dvt-<run-id> or dvt-<run-id>.scope (run-id [a-z0-9-]{1,64}); any other dvt-* name is skipped
+# and logged. No name reaches a shell. A POPULATED dir (cgroup.events `populated 1`; a read error counts as populated)
+# is killed when:
+#   - it is past MAX_MIN (95) minutes since its first sight (--older-than SEC: SEC seconds, for this pass);
+#   - cpu.max or memory.max is `max` (unset) or above the slot (SLOT_CPUS, SLOT_MEMORY_MIB); a limit it cannot read is
+#     logged and kills nothing;
+#   - it has no live grant marker UNCLAIMED_MIN (5) minutes after its first sight. The marker is MARKERS/<run-id>, the
+#     broker's (RS_USER's, 0700): one line, the dir's cgroup path relative to CGROOT, a space, its inode in decimal, a
+#     newline (the form of tests/hetzner/fixtures/marker.golden, which the fork's writer cell also produces). It is
+#     opened O_NOFOLLOW|O_NONBLOCK, must be a regular file, and at most 256 bytes are read. It spares only the walked dir
+#     whose path AND inode it names: a malformed or over-long one, a symlink, a FIFO, another path (one outside the
+#     slice too) or another inode spares nothing. MARKERS missing or unreadable, or a read error on one marker (not
+#     ENOENT): this rule kills nothing there, logged; the other two still apply.
+#     THE BROKER'S BOUND: the broker refuses a claim from a scope older than BROKER_CLAIM_MAX_S (120 s, the fork), and a
+#     first sight is at most PASS_S before its dir was made; so a dir this rule kills is older than UNCLAIMED_MIN
+#     minutes less PASS_S, more than 120 s, and no grant can come between the marker read and the kill. CONF refuses an
+#     UNCLAIMED_MIN that breaks it (x 60 not above 120; the smallest it takes, 3, gives 180 - PASS_S = 160 s).
+# THE KILL: `1` into the dir's cgroup.kill. A threaded dir (cgroup.type `threaded`, where the kernel refuses
+# cgroup.kill) is killed through the cgroup.kill of its nearest dvt-* ancestor (in the walk, inside the slice) that
+# takes one: a domain. Every thread of a process is in one threaded domain, whose root is that ancestor or below it, so
+# the kill ends every process with a thread in the dir, and none outside the ancestor. No thread is ever signalled.
+# With no such ancestor: LEAVE, logged, nothing written (dvtest cannot make one: its sandbox's cgroupfs is read-only).
+# AGES are elapsed time: the monotonic clock, within one boot (the kernel's boot id, BOOT_ID): a wall-clock step moves
+# no age, and a new boot (or a STATE from another) starts every first sight again.
+# THE WORK OF A PASS is bounded: it examines at most MAX_DIRS dirs (any dir it walks), and it ends once PASS_S (20 s) of
+# the monotonic clock are gone, read at each entry it LISTS as well as at each dir it examines (a listing is in the
+# budget, not before it: no dir's list is read whole and sorted first; the pass keeps only the MAX_DIRS smallest names
+# after the cursor, a bounded heap, and a dir that has more ends the pass at the end of those). The order is stable
+# (names, a parent before its children); the cursor, the last dir examined, is saved (one rename) after EACH dir it
+# examined, so the next pass goes on after it even when TimeoutStartSec stopped this one; at the end of the tree the
+# walk starts again, so every dir is reached. A dir whose own listing does not fit in PASS_S is never got past (logged
+# each pass): no dvtest can make that many cgroups in its slice's memory. Each first sight is saved as it is made
+# (STATE/seen/, one file per dir, written by one rename): a pass that is stopped keeps the sights it made. At each end
+# of the tree the sights of dirs not seen in that round are dropped.
+# THE LOCK: one pass at a time. A pass holds an exclusive flock of STATE/lock (0600, in root's 0700 STATE; opened
+# O_NOFOLLOW) from before it reads STATE to its end; a second pass (D2d's drill by hand while the timer runs, or the
+# timer while a drill runs) logs WAIT and waits for it, at most LOCK_WAIT_S (30 s: more than a pass's PASS_S), then
+# runs: so the drill always applies its own --older-than, and no two passes write the cursor, the round or a first
+# sight at once. Not got in LOCK_WAIT_S: that pass does nothing (logged), exit 3. A timer pass that TimeoutStartSec
+# stops while it waits has done nothing.
+# It writes nothing but STATE and the cgroup.kill of a dir its own walk opened.
+# CONF (/etc/dvt-reaper.conf, root's, written by the root change): KEY=value lines DVTEST_USER DVTEST_UID MAX_MIN
+# UNCLAIMED_MIN SLOT_CPUS SLOT_MEMORY_MIB, each once. Not a file of the user that runs this, or writable by another:
+# REFUSE.
+#
+# --check (dvt-check.socket: /run/dvt-check.sock, root:RS_USER 0660, Accept=yes, MaxConnections=4; dvt-check@.service,
+# RuntimeMaxSec=5): ROOT, so that dvtest's code cannot ptrace it into a lie. The connection is fd 0 and fd 1. It reads
+# at most 80 bytes: a full line within 2 s, else it closes with no answer; 80 bytes with no newline: `none`. The line
+# must be a run-id ([a-z0-9-]{1,64}), else `none` and no systemctl call. It runs, as an argv (no shell),
+#   systemctl --user -M <DVTEST_USER>@ show -p ControlGroup --value -- dvt-<run-id>.scope
+# and answers that value only when it is one line under /user.slice/user-<uid>.slice/user@<uid>.service/ ending in
+# /dvt-<run-id>.scope; else `none` (a mkdir-made dir has no unit, so its answer is empty).
+# Exit: 0; 1 when CONF or STATE is refused (nothing killed); 2 usage; 3 when another pass held THE LOCK past
+# LOCK_WAIT_S (nothing done).
+import contextlib
+import errno
+import fcntl
+import hashlib
+import heapq
+import json
+import os
+import re
+import select
+import stat
+import subprocess
+import sys
+import time
+
+CGROOT = '/sys/fs/cgroup'
+MARKERS = '/run/ci-slots/granted'
+STATE = '/run/dvt-reaper'
+CONF = '/etc/dvt-reaper.conf'
+BOOT_ID = '/proc/sys/kernel/random/boot_id'
+SYSTEMCTL = '/usr/bin/systemctl'
+NAME = re.compile(r'dvt-([a-z0-9-]{1,64})(\.scope)?')
+RUN_ID = re.compile(r'[a-z0-9-]{1,64}')
+MARKER = re.compile(rb'(/[!-~]+) ([0-9]{1,20})\n')
+MARKER_MAX = 256
+CHECK_MAX = 80
+CHECK_WAIT = 2.0
+MAX_DIRS = 2000            # THE WORK OF A PASS (the header)
+PASS_S = 20                # THE WORK OF A PASS: seconds, under dvt-reaper.service's TimeoutStartSec=30s
+MAX_DEPTH = 32             # deeper dirs are not walked (logged): no systemd unit, so no grant, is that deep
+BROKER_CLAIM_MAX_S = 120   # THE BROKER'S BOUND (the header)
+LOCK_WAIT_S = 30           # THE LOCK (the header): how long a pass waits for another pass
+LOCK_POLL_S = 0.1
+DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, 'O_CLOEXEC', 0)
+KEYS = {'DVTEST_USER': r'[a-z_][a-z0-9_-]{0,31}', 'DVTEST_UID': r'[1-9][0-9]{0,9}', 'MAX_MIN': r'[1-9][0-9]{0,4}',
+        'UNCLAIMED_MIN': r'[1-9][0-9]{0,4}', 'SLOT_CPUS': r'[1-9][0-9]{0,3}', 'SLOT_MEMORY_MIB': r'[1-9][0-9]{0,8}'}
+
+
+class Refuse(Exception):
+    pass
+
+
+def log(*words):
+    sys.stderr.write('dvt-reaper: %s\n' % ' '.join(str(w) for w in words))
+    sys.stderr.flush()
+
+
+def conf():
+    try:
+        fd = os.open(CONF, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as e:
+        raise Refuse('cannot open %s: %s' % (CONF, e.strerror))
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or st.st_mode & 0o022:
+            raise Refuse('%s must be a file of this user (root), writable by it only' % CONF)
+        data = os.read(fd, 4097)
+    finally:
+        os.close(fd)
+    if len(data) > 4096:
+        raise Refuse('%s is over 4096 bytes' % CONF)
+    out = {}
+    for line in data.decode('ascii', 'replace').split('\n'):
+        if line == '' or line.startswith('#'):
+            continue
+        m = re.fullmatch(r'([A-Z_]+)=(.*)', line)
+        if not m or m.group(1) not in KEYS or not re.fullmatch(KEYS[m.group(1)], m.group(2)):
+            raise Refuse('%s: want KEY=value for %s, got %r' % (CONF, ' '.join(KEYS), line))
+        if m.group(1) in out:
+            raise Refuse('%s names %s twice' % (CONF, m.group(1)))
+        out[m.group(1)] = m.group(2)
+    lacks = [k for k in KEYS if k not in out]
+    if lacks:
+        raise Refuse('%s lacks %s' % (CONF, ' '.join(lacks)))
+    c = dict((k, v if k == 'DVTEST_USER' else int(v)) for k, v in out.items())
+    if c['UNCLAIMED_MIN'] * 60 <= BROKER_CLAIM_MAX_S:
+        raise Refuse('%s: UNCLAIMED_MIN=%d is not above the broker\'s %d s (THE BROKER\'S BOUND)'
+                     % (CONF, c['UNCLAIMED_MIN'], BROKER_CLAIM_MAX_S))
+    return c
+
+
+def parse_marker(data):
+    """A marker's bytes -> (cgroup path relative to CGROOT, inode), or None for any other form."""
+    m = MARKER.fullmatch(data) if len(data) <= MARKER_MAX else None
+    return (m.group(1).decode(), int(m.group(2))) if m else None
+
+
+def open_markers():
+    return os.open(MARKERS, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+
+def open_marker(dfd, name):
+    return os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
+
+
+def marker(dfd, name):
+    """-> ('ok', (path, inode)), or ('none' | 'bad' | 'unknown', why)"""
+    try:
+        fd = open_marker(dfd, name)
+    except FileNotFoundError:
+        return 'none', 'no marker'
+    except OSError as e:
+        if e.errno == errno.ELOOP:
+            return 'bad', 'the marker is a symlink'
+        return 'unknown', 'the marker cannot be read: %s' % e.strerror
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return 'bad', 'the marker is not a regular file'
+        data = b''
+        while len(data) <= MARKER_MAX:
+            b = os.read(fd, MARKER_MAX + 1 - len(data))
+            if not b:
+                break
+            data += b
+    except OSError as e:
+        return 'unknown', 'the marker cannot be read: %s' % e.strerror
+    finally:
+        os.close(fd)
+    got = parse_marker(data)
+    return ('ok', got) if got else ('bad', 'the marker is not one line of a cgroup path and an inode')
+
+
+def read_at(dfd, name, size=4096):
+    """the text of the file NAME of the dir open as DFD (no symlink, never blocks; a regular file only)"""
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(errno.EINVAL, 'not a regular file')
+        return os.read(fd, size).decode('ascii')
+    finally:
+        os.close(fd)
+
+
+def populated(dfd):
+    try:
+        lines = read_at(dfd, 'cgroup.events').splitlines()
+    except (OSError, ValueError):
+        return True
+    return 'populated 0' not in lines
+
+
+def over(dfd, c):
+    """-> (why it is over the slot or unset, or None; [limits that could not be read])"""
+    whys, unread = [], []
+    try:
+        q = read_at(dfd, 'cpu.max').split()
+        if len(q) != 2 or not q[1].isdigit() or int(q[1]) <= 0 or not (q[0] == 'max' or q[0].isdigit()):
+            raise ValueError
+        if q[0] == 'max':
+            whys.append('cpu.max unset')
+        elif int(q[0]) > c['SLOT_CPUS'] * int(q[1]):
+            whys.append('cpu.max above the slot of %d cpus' % c['SLOT_CPUS'])
+    except (OSError, ValueError):
+        unread.append('cpu.max')
+    try:
+        m = read_at(dfd, 'memory.max').strip()
+        if m == 'max':
+            whys.append('memory.max unset')
+        elif not m.isdigit():
+            raise ValueError
+        elif int(m) > c['SLOT_MEMORY_MIB'] * 1024 * 1024:
+            whys.append('memory.max above the slot of %d MiB' % c['SLOT_MEMORY_MIB'])
+    except (OSError, ValueError):
+        unread.append('memory.max')
+    return (', '.join(whys) or None), unread
+
+
+def kill_at(dfd):
+    """`1` into the cgroup.kill of the dir open as DFD -> False where the kernel takes none (cgroup.type `threaded`, or
+    EOPNOTSUPP)"""
+    try:
+        if read_at(dfd, 'cgroup.type').strip() == 'threaded':
+            return False
+    except (OSError, ValueError):
+        pass
+    try:
+        fd = os.open('cgroup.kill', os.O_WRONLY | os.O_NOFOLLOW, dir_fd=dfd)
+    except OSError as e:
+        if e.errno == errno.EOPNOTSUPP:
+            return False
+        raise
+    try:
+        os.write(fd, b'1')
+    except OSError as e:
+        if e.errno == errno.EOPNOTSUPP:
+            return False
+        raise
+    finally:
+        os.close(fd)
+    return True
+
+
+def kill(dfd, ups):
+    """THE KILL (the header), through the dir open as DFD, or its nearest dvt-* ancestor that takes one; UPS: the
+    walked dvt-* ancestors, (rel, fd), outermost first -> how, or None (left)"""
+    if kill_at(dfd):
+        return 'cgroup.kill'
+    for rel, ufd in reversed(ups):
+        if kill_at(ufd):
+            return 'the cgroup.kill of its nearest dvt-* domain ancestor %s' % rel
+    return None
+
+
+def own_dir(d):
+    """D, made 0700 when it is not there, must be a folder of this user (root), 0700 (REFUSE otherwise)"""
+    try:
+        st = os.lstat(d)
+    except FileNotFoundError:
+        os.mkdir(d, 0o700)
+        st = os.lstat(d)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid() or st.st_mode & 0o077:
+        raise Refuse('%s must be a folder of this user (root), 0700' % d)
+
+
+def lock():
+    """THE LOCK (the header) -> the fd that holds it, or None when another pass held it past LOCK_WAIT_S"""
+    own_dir(STATE)
+    p = os.path.join(STATE, 'lock')
+    try:
+        fd = os.open(p, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, 'O_CLOEXEC', 0), 0o600)
+    except OSError as e:
+        raise Refuse('cannot open the lock %s: %s' % (p, e.strerror))
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or st.st_mode & 0o077:
+            raise Refuse('the lock %s must be a file of this user (root), 0600' % p)
+        end, said = time.monotonic() + LOCK_WAIT_S, False
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return fd
+            except BlockingIOError:
+                pass
+            except OSError as e:
+                raise Refuse('cannot lock %s: %s' % (p, e.strerror))
+            if time.monotonic() >= end:
+                os.close(fd)
+                return None
+            if not said:
+                log('WAIT', 'another pass holds %s: this one waits for it (at most %d s)' % (p, LOCK_WAIT_S))
+                said = True
+            time.sleep(LOCK_POLL_S)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+        raise
+
+
+class State:
+    """STATE (root, 0700): boot (the boot id the sights are of), cursor (the last dir a capped pass examined), round
+    (the walk's round), seen/ (one file per first sight: {"key", "first", "round"}); read and written under THE LOCK"""
+
+    def __init__(self):
+        self.seen = os.path.join(STATE, 'seen')
+        for d in (STATE, self.seen):
+            own_dir(d)
+        try:
+            with open(BOOT_ID) as f:
+                boot = f.read().strip()
+        except OSError as e:
+            raise Refuse('cannot read the boot id %s: %s' % (BOOT_ID, e.strerror))
+        if self.get('boot') != boot:
+            for n in os.listdir(self.seen):
+                os.unlink(os.path.join(self.seen, n))
+            for n in ('cursor', 'round'):
+                self.put(n, None)
+            self.put('boot', boot)
+        r = self.get('round')
+        self.round = r if isinstance(r, int) else 0
+        c = self.get('cursor')
+        self.cursor = tuple(c) if isinstance(c, list) and all(isinstance(x, str) for x in c) else None
+
+    def get(self, name):
+        try:
+            with open(os.path.join(STATE, name)) as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return None
+
+    def put(self, name, value, where=None):
+        where = where or STATE
+        p = os.path.join(where, name)
+        if value is None:
+            if os.path.lexists(p):
+                os.unlink(p)
+            return
+        tmp = os.path.join(where, '.new-' + name)
+        with open(tmp, 'w') as f:
+            json.dump(value, f)
+        os.replace(tmp, p)
+
+    def first(self, key, now):
+        """the first sight of KEY (saved now when it is new, or first seen in this round)"""
+        name = hashlib.sha256(key.encode()).hexdigest()[:40]
+        try:
+            with open(os.path.join(self.seen, name)) as f:
+                v = json.load(f)
+        except (OSError, ValueError):
+            v = None
+        if isinstance(v, dict) and v.get('key') == key and isinstance(v.get('first'), (int, float)) and v['first'] <= now:
+            if v.get('round') != self.round:
+                self.put(name, dict(v, round=self.round), self.seen)
+            return v['first']
+        self.put(name, {'key': key, 'first': now, 'round': self.round}, self.seen)
+        return now
+
+    def end_of_round(self):
+        """the walk reached the end of the tree: the sights of dirs not seen in this round go"""
+        for n in os.listdir(self.seen):
+            p = os.path.join(self.seen, n)
+            try:
+                with open(p) as f:
+                    keep = json.load(f).get('round') == self.round
+            except (OSError, ValueError, AttributeError):
+                keep = False
+            if not keep:
+                os.unlink(p)
+        self.round += 1
+        self.put('round', self.round)
+        self.put('cursor', None)
+
+
+def judge(dfd, rel, run_id, ino, age, bound, c, mfd):
+    """-> the reasons to kill the populated dir open as DFD (empty: keep it)"""
+    whys = []
+    if age > bound:
+        whys.append('past %d s since its first sight (%d s)' % (bound, age))
+    why, unread = over(dfd, c)
+    if why:
+        whys.append(why)
+    for u in unread:
+        log('LIMIT', rel, '%s cannot be read: no limit verdict' % u)
+    if age >= c['UNCLAIMED_MIN'] * 60 and mfd is not None:
+        state, got = marker(mfd, run_id)
+        if state == 'unknown':
+            log('KEEP', rel, 'marker %s: %s: no kill by the no-marker rule' % (run_id, got))
+        elif state != 'ok':
+            whys.append('no live grant marker %d s after its first sight (%s)' % (age, got))
+        elif got != (rel, ino):
+            whys.append('no live grant marker %d s after its first sight (its marker names another dir or inode)' % age)
+    return whys
+
+
+def open_slice(c):
+    """the fd of CGROOT/user.slice/user-<uid>.slice, each component O_DIRECTORY|O_NOFOLLOW from CGROOT's"""
+    fd = os.open(CGROOT, DIR)
+    try:
+        for n in ('user.slice', 'user-%d.slice' % c['DVTEST_UID']):
+            nfd = os.open(n, DIR, dir_fd=fd)
+            os.close(fd)
+            fd = nfd
+    except OSError:
+        os.close(fd)
+        raise
+    return fd
+
+
+class Stop(Exception):
+    """THE WORK OF A PASS is done (MAX_DIRS examined, or PASS_S gone): the pass ends, the next goes on from the cursor"""
+
+
+def reap(older_than=None):
+    c = conf()
+    lfd = lock()
+    if lfd is None:
+        log('another pass holds %s past %d s: this pass did nothing' % (os.path.join(STATE, 'lock'), LOCK_WAIT_S))
+        return 3
+    try:
+        return one_pass(c, older_than)
+    finally:
+        os.close(lfd)       # the lock goes with its fd
+
+
+def one_pass(c, older_than):
+    st = State()
+    t0 = time.monotonic()
+    now = t0
+    bound = c['MAX_MIN'] * 60 if older_than is None else older_than
+    base = '/user.slice/user-%d.slice' % c['DVTEST_UID']
+    try:
+        top = open_slice(c)
+    except OSError as e:
+        log('the slice %s%s cannot be opened (%s): nothing walked' % (CGROOT, base, e.strerror))
+        return 0
+    try:
+        mfd = open_markers()
+    except OSError as e:
+        mfd = None
+        log('the marker folder %s cannot be read (%s): no kill by the no-marker rule in this pass' % (MARKERS, e.strerror))
+    done, cursor = [0], st.cursor
+
+    def budget():
+        if done[0] >= MAX_DIRS:
+            raise Stop('%d dirs examined' % done[0])
+        if time.monotonic() - t0 >= PASS_S:
+            raise Stop('its %d s of time are gone' % PASS_S)
+
+    def names(dfd, parts):
+        """-> (the MAX_DIRS + 1 smallest child dir names of DFD at or after the cursor, sorted; whether DFD has more)
+        (a bounded heap; budget() at each entry)"""
+        at = cursor[len(parts)] if cursor is not None and len(cursor) > len(parts) and cursor[:len(parts)] == parts \
+            else None
+
+        n = [0]
+
+        def each():
+            with os.scandir(dfd) as it:
+                for e in it:
+                    budget()
+                    if (at is None or e.name >= at) and e.is_dir(follow_symlinks=False):
+                        n[0] += 1
+                        yield e.name
+        got = heapq.nsmallest(MAX_DIRS + 1, each())
+        return got, n[0] > len(got)
+
+    def one(dfd, parts, n, ups):
+        rel = base + '/' + '/'.join(parts)
+        if not n.startswith('dvt-'):
+            return
+        m = NAME.fullmatch(n)
+        if not m:
+            log('SKIP', repr(rel), '(not dvt-<run-id> or dvt-<run-id>.scope)')
+            return
+        ino = os.fstat(dfd).st_ino
+        first = st.first('%s %d' % (rel, ino), now)
+        if not populated(dfd):
+            return
+        whys = judge(dfd, rel, m.group(1), ino, now - first, bound, c, mfd)
+        if whys:
+            try:
+                how = kill(dfd, ups)
+                if how:
+                    log('KILL', rel, '(%s)' % how, '; '.join(whys))
+                else:
+                    log('LEAVE', rel, '(threaded, and no dvt-* ancestor in the slice takes a cgroup.kill: nothing '
+                                      'killed)', '; '.join(whys))
+            except OSError as e:
+                log('FAILED to kill', rel, e.strerror, '(%s)' % '; '.join(whys))
+
+    def walk(dfd, parts, ups):
+        try:
+            got, more = names(dfd, parts)
+        except OSError as e:
+            log('cannot list', base + '/' + '/'.join(parts), e.strerror)
+            return
+        for n in got:
+            child = parts + (n,)
+            after = cursor is None or child > cursor
+            if not after and child != cursor[:len(child)]:
+                continue                          # examined in an earlier pass of this round, with all below it
+            try:
+                cfd = os.open(n, DIR, dir_fd=dfd)
+            except OSError:
+                continue                          # gone, or no longer a dir (a symlink is never followed)
+            try:
+                if after:
+                    budget()
+                    done[0] += 1
+                    try:
+                        one(cfd, child, n, ups)
+                    except (OSError, ValueError) as e:
+                        log('ERROR', base + '/' + '/'.join(child), e)
+                    st.cursor = child
+                    st.put('cursor', list(child))
+                if len(child) < MAX_DEPTH:
+                    walk(cfd, child, ups + [(base + '/' + '/'.join(child), cfd)] if NAME.fullmatch(n) else ups)
+                elif after:
+                    log('DEEP', repr(base + '/' + '/'.join(child)), '(not walked below %d levels)' % MAX_DEPTH)
+            finally:
+                os.close(cfd)
+        if more:
+            raise Stop('more than %d names in %s' % (MAX_DIRS + 1, base + '/' + '/'.join(parts)))
+
+    try:
+        try:
+            walk(top, (), [])
+            st.end_of_round()
+        except Stop as e:
+            log('PASS ended (%s) after %d dirs: the next pass goes on after %s'
+                % (e, done[0], base + '/' + '/'.join(st.cursor) if st.cursor else 'the start of the round'))
+    finally:
+        os.close(top)
+        if mfd is not None:
+            os.close(mfd)
+    return 0
+
+
+def read_line(fd):
+    """-> the line (bytes, no newline); b'' with more than CHECK_MAX bytes and no newline; None: no full line in
+    CHECK_WAIT seconds, or the peer closed first"""
+    buf, end = b'', time.monotonic() + CHECK_WAIT
+    while b'\n' not in buf:
+        if len(buf) >= CHECK_MAX:
+            return b''
+        left = end - time.monotonic()
+        if left <= 0 or not select.select([fd], [], [], left)[0]:
+            return None
+        b = os.read(fd, CHECK_MAX - len(buf))
+        if not b:
+            return None
+        buf += b
+    return buf.split(b'\n', 1)[0]
+
+
+def control_group(c, run_id):
+    """systemctl's ControlGroup of dvtest's unit dvt-RUN_ID.scope when it is that unit's own cgroup, else None"""
+    unit = 'dvt-%s.scope' % run_id
+    try:
+        p = subprocess.run([SYSTEMCTL, '--user', '-M', '%s@' % c['DVTEST_USER'], 'show', '-p', 'ControlGroup',
+                            '--value', '--', unit], stdin=subprocess.DEVNULL, capture_output=True, timeout=2.5,
+                           env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'})
+        out = p.stdout.decode('ascii')
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    v = out[:-1] if out.endswith('\n') else out
+    top = '/user.slice/user-%d.slice/user@%d.service/' % (c['DVTEST_UID'], c['DVTEST_UID'])
+    parts = v.split('/')[1:]
+    if (p.returncode != 0 or not v.startswith(top) or not v.endswith('/' + unit) or not re.fullmatch(r'[!-~]+', v)
+            or any(x in ('', '.', '..') for x in parts)):
+        return None
+    return v
+
+
+def check(fin, fout):
+    c = conf()
+    line = read_line(fin)
+    if line is None:
+        return 0
+    try:
+        run_id = line.decode('ascii')
+    except UnicodeDecodeError:
+        run_id = ''
+    v = control_group(c, run_id) if RUN_ID.fullmatch(run_id) else None
+    os.write(fout, ((v or 'none') + '\n').encode())
+    return 0
+
+
+def main(argv):
+    try:
+        if argv == ['--check']:
+            return check(0, 1)
+        if argv == []:
+            return reap()
+        if len(argv) == 2 and argv[0] == '--older-than' and re.fullmatch(r'[0-9]{1,9}', argv[1]):
+            return reap(int(argv[1]))
+    except Refuse as e:
+        log('REFUSE', e)
+        return 1
+    sys.stderr.write('usage: dvt-reaper [--older-than SEC] | --check\n')
+    return 2
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

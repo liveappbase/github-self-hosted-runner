@@ -1,15 +1,17 @@
 """ONE DOOR FOR THE BINARY (runscaler 0.12 bump, Hetzner slice H2a; the H2 plan's M-1, M-2, R-8, H2-7 and R-4's belt).
 
 - THE RUNSCALERS (M-2; H3 D1): 03-runscaler.sh names, in ONE block, the two runscalers this release knows: PINNED
-  v0.22.0 (TGZ_SHA, the release tarball's sha256; BIN_SHA, its `runner`'s: the H3 builder re-derived both from the
-  release tarball) and WAY-BACK v0.12.0 (WAYBACK_TGZ_SHA, WAYBACK_BIN_SHA: the pins of the release before), each by its
-  constant. README Install step 4 downloads the pinned one.
+  (TGZ_SHA, the release tarball's sha256; BIN_SHA, its `runner`'s) and WAY-BACK (WAYBACK_TGZ_SHA, WAYBACK_BIN_SHA: the
+  pins of the release before), each by its constant; each version a tag, and an upstream one (N.N.N) with its real
+  sha256s (UPSTREAM). README Install step 4 downloads the pinned one from its own release (rs_url: our fork's for
+  N.N.N-liveapp.N). The cells read the versions from 03, so A5's pin edit needs no test edit (test_one_door_a5.py).
 - ONE DOOR (M-1, H2a's half; R-8): `03 real` installs ~/bin/runner only on a fresh host (none there), through
   ~/bin/runner.new and a rename once its sha256 is checked (no partial binary under the name); on a host with one it
   leaves it as it is (bytes, inode, mtime) and validates with it. `03 real` (bare, or from a person's `up`), `03 render`
   (the updater's D3) and a person's `up` REFUSE, before any change, an installed runscaler that is neither the pinned
   nor the way-back one, naming `pool-image.sh runscaler` (the one step that changes it). The way-back one stages and
-  switches images as the pinned one does (an image switch runs on v0.22.0, or after a way back on v0.12.0).
+  switches images as the pinned one does (an image switch runs on the pinned one, or after a way back on the way-back
+  one).
 - NO EXPOSURE BEFORE THE COMPARE (H2-7): a person's `up` runs `03 real DIGEST --image-only`, and 03 then refuses, after
   its validate and before it installs config.real.toml or config.toml, a render that differs from config.toml in more
   than the runner-image lines (runner-release.sh's rr_same_but_image: comments and the log-file key line aside): a
@@ -42,20 +44,22 @@ import shutil
 import tempfile
 import unittest
 
-from tests.hetzner.support import REPO, Pool, digest, needs_container, ref, sha256_file
+from tests.hetzner.support import (REPO, RUNSCALERS, Pool, digest, needs_container, ref, rs_url, runscaler_pins,
+                                   sha256_file)
 from tests.hetzner.test_render import UPNEW, UPV, Before, assignment, guard, starts, way_back, without_log_file
 
 S03 = os.path.join(REPO, 'linux-docker', 'setup', '03-runscaler.sh')
 PIMG = os.path.join(REPO, 'linux-docker', 'setup', 'pool-image.sh')
 README = os.path.join(REPO, 'linux-docker', 'README.md')
 V2, X = digest(12), digest(20)
-RUNSCALERS = (('PINNED', '0.22.0'),
-              ('TGZ_SHA', 'b37e6d4c27d937b6e2c9f7fefb3f1f0cbf0391896dbc9f943e81698556316b27'),
-              ('BIN_SHA', '4ae4b0f34d9736e8ae0f68afbb8a4f83e3350b1804ec63bb37490e3ed0c9082e'),
-              ('WAYBACK', '0.12.0'),
-              ('WAYBACK_TGZ_SHA', '76a8130fd553cfff5437fe70dd6ec1badd723469ea13e1679958d0200b67794c'),
-              ('WAYBACK_BIN_SHA', '4b8b45ae91430bd20391837955d0e44a90127ae8383710930596c302b2ffae74'))
+TAGRE = re.compile(r'[0-9]+\.[0-9]+\.[0-9]+(-liveapp\.[0-9]+)?')    # 03's TAGRE: upstream's tag, or our fork's
 DOOR = '`pool-image.sh runscaler`'
+# the upstream releases (ysya/runscaler) a release of this repo may pin, PINNED or WAYBACK, by their real sha256s: the
+# tarball's and its `runner`'s (the H3 builder re-derived both from the release tarball)
+UPSTREAM = {'0.22.0': ('b37e6d4c27d937b6e2c9f7fefb3f1f0cbf0391896dbc9f943e81698556316b27',
+                       '4ae4b0f34d9736e8ae0f68afbb8a4f83e3350b1804ec63bb37490e3ed0c9082e'),
+            '0.12.0': ('76a8130fd553cfff5437fe70dd6ec1badd723469ea13e1679958d0200b67794c',
+                       '4b8b45ae91430bd20391837955d0e44a90127ae8383710930596c302b2ffae74')}
 
 
 def readme():
@@ -90,30 +94,39 @@ def files(p):
 
 class Pins(unittest.TestCase):
     def test_03_names_the_pinned_and_the_way_back_runscaler_in_one_block(self):
-        """M-2 (H3 D1): the six lines, each once, one after the other, in this order: the pinned runscaler (v0.22.0:
-        the tarball's and its runner's sha256, the builder's evidence in the build log) and the way-back one (v0.12.0,
-        the pins of the release before)."""
-        for name, value in RUNSCALERS:
-            self.assertEqual(assignment(S03, name), [value], name)
+        """M-2 (H3 D1): the six lines, each once, one after the other, in this order: the pinned runscaler (the
+        tarball's and its runner's sha256) and the way-back one (the pins of the release before). Each version is a
+        tag, each sha256 64 hex, the two versions and the two runners differ, and a version of upstream's (N.N.N) has
+        its real sha256s, UPSTREAM's: after A5 the way back, v0.22.0, keeps exactly the pins it has today."""
+        p = runscaler_pins()
         with open(S03) as f:
             text = f.read()
-        block = ''.join('%s=%s\n' % kv for kv in RUNSCALERS)
+        block = ''.join('%s=%s\n' % (k, p[k]) for k in RUNSCALERS)
         self.assertEqual(text.count('\n' + block), 1, 'the six lines are one block')
+        for v, t, b in (('PINNED', 'TGZ_SHA', 'BIN_SHA'), ('WAYBACK', 'WAYBACK_TGZ_SHA', 'WAYBACK_BIN_SHA')):
+            self.assertRegex(p[v], TAGRE.pattern + '$', v)
+            for k in (t, b):
+                self.assertRegex(p[k], '^[0-9a-f]{64}$', k)
+            if '-liveapp.' not in p[v]:
+                self.assertIn(p[v], UPSTREAM, '%s %s: an upstream release this suite does not know' % (v, p[v]))
+                self.assertEqual((p[t], p[b]), UPSTREAM[p[v]], v)
+        self.assertNotEqual(p['PINNED'], p['WAYBACK'])
+        self.assertNotEqual(p['BIN_SHA'], p['WAYBACK_BIN_SHA'])
 
     def test_the_readme_downloads_the_pinned_runscaler(self):
-        """M-2: Install step 4 downloads runscaler v<PINNED>'s tarball (PINNED as the cell above reads it in 03) into
+        """M-2: Install step 4 downloads runscaler v<PINNED>'s tarball (PINNED as the cell above reads it in 03) from
+        its own release (our fork's for N.N.N-liveapp.N, upstream's for N.N.N) into
         ~/build/dl/runner-linux-amd64.tar.gz, the file 03 checks by TGZ_SHA; no line of the README puts another release
         into that file."""
         text = readme()
-        pinned = dict(RUNSCALERS)['PINNED']
-        url = 'https://github.com/ysya/runscaler/releases/download/v%s/runner-linux-amd64.tar.gz' % pinned
+        url = rs_url(runscaler_pins()['PINNED'])
         self.assertIn('-o ~/build/dl/runner-linux-amd64.tar.gz %s' % url, step(text, 4))
         into = re.findall(r'-o ~/build/dl/runner-linux-amd64\.tar\.gz (\S+?)\'?(?:\s|$)', text)
         self.assertEqual(sorted(set(into)), [url])
 
     def test_the_readme_says_what_03_does_with_the_runscaler(self):
         """M-1 as a person reads it: Install step 4 says 03 installs the download on a fresh host only, and step 9 that
-        03 keeps a runscaler that is there (v0.22.0, or v0.12.0, the way back), refuses any other before it changes
+        03 keeps a runscaler that is there (v<PINNED>, or v<WAYBACK>, the way back), refuses any other before it changes
         anything, and names the one step that changes it. The Files table says it too: what each of 03's modes does
         with ~/bin/runner (real: a fresh host's only, and keeps one that is there; render: installs nothing; stage, from
         `pool-image.sh runscaler`: replaces it), and that an image operation keeps it (slice H2b-1 review r1, Codex F4:
@@ -121,9 +134,10 @@ class Pins(unittest.TestCase):
         says that 03 installs v0.9.5, and says a `back` to a config with no line refuses (H3 R-5)."""
         text = readme()
         s4, s9 = step(text, 4), step(text, 9)
-        for w in ('v0.22.0', 'fresh host', DOOR):
+        p = runscaler_pins()
+        for w in ('v' + p['PINNED'], 'fresh host', DOOR):
             self.assertIn(w, s4)
-        for w in ('fresh host', '`~/bin/runner.new`', 'v0.22.0', 'v0.12.0', 'the way back', DOOR,
+        for w in ('fresh host', '`~/bin/runner.new`', 'v' + p['PINNED'], 'v' + p['WAYBACK'], 'the way back', DOOR,
                   'before it changes anything'):
             self.assertIn(w, s9)
         row = [l for l in text.splitlines() if l.startswith('| `setup/03-runscaler.sh` |')]
@@ -201,7 +215,7 @@ READS = [
     ('bin/runner-start',
      'exec "$RUNNER" "${args[@]}" --config "$CONFIG"'),
     ('setup/03-runscaler.sh',
-     'MODE=${1-} DIGEST= STAGED= ONLY= NEWBIN= VERSION= RULE='),
+     'MODE=${1-} DIGEST= STAGED= ONLY= NEWBIN= VERSION= RULE= PHOST= PPOOL= POUT='),
     ('setup/03-runscaler.sh',
      'trap \'rm -rf "${tmp:?}"; [ -z "$NEWBIN" ] || rm -f -- "$NEWBIN"; [ "${#PUBS[@]}" = 0 ] || rm -f -- "${PUBS[@]}"; [ -z "$STAGED" ] || [ "$kept" = 1 ] || rm -f -- "$STAGED"\' EXIT'),
     ('setup/03-runscaler.sh',
@@ -264,6 +278,14 @@ READS = [
      'case $MODE in up|back) holds="config.toml runs the $MODE image" ;; *) holds="$HOME/bin/runner is runscaler v$RSV" ;; esac'),
     ('setup/pool-image.sh',
      'echo "POOL RUNSCALER DONE: runscaler v$RSV runs ($HOME/bin/runner and the process, sha256 ${WANT:0:12}), on config.toml with the log-file line"'),
+    ('setup/03-runscaler.sh',      # THE EXTRA SETS: the runscaler the render is for, from the sha256 03 read above
+     'if [ "$MODE" = stage ]; then runs=$BIN; elif [ "$MODE" != preview ] && { [ -e "$RB" ] || [ -L "$RB" ]; }; then runs=${got%% *}; fi'),
+    ('setup/03-runscaler.sh',      # THE PREVIEW: it names the binary only to say it does not read it
+     'ok "preview: the render is for runscaler v$PINNED, the one this release pins; $RB is not read"'),
+    ('bin/budget-check',           # A6: --live reads the installed runscaler's sha256, never writes it
+     "--live: RS_USER's config.toml against the installed ~/bin/runner, and the live limits."),
+    ('bin/budget-check', 'with open(f\'{HOMES}/{keys["RS_USER"]}/bin/runner\', \'rb\') as f:'),
+    ('bin/budget-check', "raise Refuse(f'~/bin/runner cannot be read ({e.strerror})')"),
 ]
 
 

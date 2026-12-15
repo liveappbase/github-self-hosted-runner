@@ -8,7 +8,8 @@
 #   sourced from ~/build, and this run's pid written into it; a window journal of the updater refuses; runner-facts.sh
 #   sourced and the jq checked (tested_jq); THE NAMES: config.toml's `token = "env:..."` lines name ONE env, which is
 #   host.conf's TOKEN_ENV, whose file (runner-start's rule: token- and the part after RUNNER_TOKEN_, lower case) is
-#   TOKEN_FILE, and its [[scaleset]] names are MAIN_SET and SMALL_SET; the live token file (TOKEN_FILE) is there.
+#   TOKEN_FILE, and its [[scaleset]] names are MAIN_SET, SMALL_SET and each EXTRA<n>_SET (03-runscaler.sh's THE EXTRA
+#   SETS); the live token file (TOKEN_FILE) is there.
 # rotate: the new token on STDIN (never an argument, an env var or a shell variable). It refuses, changing nothing, when
 #   `<file>_next` is there (a cut run: `rm` it), when the live file is not RS_USER's, when `<file>.old` is there (a rotate
 #   not finished, or nothing to go back to: each says its exit), or when stdin is not 20-255 bytes of [A-Za-z0-9_] after
@@ -60,10 +61,11 @@ set -uo pipefail
 # this script; linux-docker/host.conf.example names each key. Absent, not root's, writable by another user, a line that
 # is not KEY=value, any key twice (read or not) or a key missing: REFUSE on stderr, exit 1, before anything else runs.
 HOST_CONF=/etc/liveapp-ci/host.conf
+HOST_OWNERS=root   # who may own HOST_CONF: only 03's preview, after this block, widens it
 host_conf() {   # host_conf SCRIPT KEY...: each named KEY's line in HOST_CONF sets that variable
   local me=$1 l k o seen=" "; shift
   o=$(stat -c '%a %U' "$HOST_CONF" 2>/dev/null) || { echo "$me: REFUSE no host config $HOST_CONF (linux-docker/README.md)" >&2; exit 1; }
-  [[ $o =~ ^[0-7][0145][0145]\ root$ ]] || { echo "$me: REFUSE $HOST_CONF must be root's and writable by root only: [$o]" >&2; exit 1; }
+  [[ $o =~ ^[0-7][0145][0145]\ $HOST_OWNERS$ ]] || { echo "$me: REFUSE $HOST_CONF must be $HOST_OWNERS's and writable by its owner only: [$o]" >&2; exit 1; }
   while IFS= read -r l || [ -n "$l" ]; do
     case $l in ''|'#'*) continue ;; esac
     [[ $l =~ ^([A-Z][A-Z0-9_]*)=([A-Za-z0-9][A-Za-z0-9._:/-]*)$ ]] || { echo "$me: REFUSE $HOST_CONF: want KEY=value, got [$l]" >&2; exit 1; }
@@ -74,6 +76,10 @@ host_conf() {   # host_conf SCRIPT KEY...: each named KEY's line in HOST_CONF se
   for k in "$@"; do [[ $seen == *" $k "* ]] || { echo "$me: REFUSE $HOST_CONF lacks $k (linux-docker/host.conf.example)" >&2; exit 1; }; done
 }
 host_conf runner-token RS_USER RS_HEALTH_PORT TOKEN_ENV TOKEN_FILE MAIN_SET SMALL_SET
+EXTRA_SETS=   # THE EXTRA SETS (03-runscaler.sh): each EXTRA<n>_SET line of the host config (host_conf has checked it)
+while IFS= read -r l || [ -n "$l" ]; do
+  if [[ $l =~ ^EXTRA[1-9]_SET=([A-Za-z0-9][A-Za-z0-9._:/-]*)$ ]]; then EXTRA_SETS+=" ${BASH_REMATCH[1]}"; fi
+done < "$HOST_CONF"
 umask 077
 export LC_ALL=C
 R=$HOME/.config/runner; CFG=$R/config.toml; LOCK=$R/pool-image.lock; B=$HOME/build; CORE=$B/core
@@ -117,9 +123,10 @@ tested_jq || die "jq $JQV is not tested (core/TESTED_JQ): nothing changed"
 cr=$(config_read "$CFG") || die "config.toml cannot be read: ${cr:-no answer}; nothing changed"
 SETS=$(sed -n 2p <<< "$cr" | jq -r '.sets | join(" ")' 2> /dev/null) || SETS=
 NSETS=$(wc -w <<< "$SETS")
-want=$(printf '%s\n' "${MAIN_SET}" "${SMALL_SET}" | sort | paste -sd ' ' -)
+# shellcheck disable=SC2086
+want=$(printf '%s\n' "${MAIN_SET}" "${SMALL_SET}" $EXTRA_SETS | sort | paste -sd ' ' -)
 [ "$(tr ' ' '\n' <<< "$SETS" | sort | paste -sd ' ' -)" = "$want" ] \
-  || die "config.toml's sets ($SETS) are not host.conf's MAIN_SET and SMALL_SET (${MAIN_SET} ${SMALL_SET}): nothing changed"
+  || die "config.toml's sets ($SETS) are not host.conf's MAIN_SET, SMALL_SET and EXTRA<n>_SET (${MAIN_SET} ${SMALL_SET}${EXTRA_SETS}): nothing changed"
 all=$(grep -cE "^[[:space:]]*[\"']?token[\"']?[[:space:]]*[=.]" "$CFG")
 good=$(grep -cxE 'token = "env:RUNNER_TOKEN_[A-Z0-9_]+"' "$CFG")
 [ "$all" = "$good" ] && [ "$good" = "$NSETS" ] \

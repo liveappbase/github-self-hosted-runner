@@ -61,8 +61,8 @@ import threading
 import time
 import unittest
 
-from tests.hetzner.support import (FAIL_WHY, OPENSSL, REPO, SKIP_WHY, needs_container, pki, require_tools,
-                                   sha256_file, verdict)
+from tests.hetzner.support import (FAIL_WHY, OPENSSL, REPO, SKIP_WHY, needs_container, pki, require_tools, rs_url,
+                                   runscaler_pins, sha256_file, verdict)
 
 TEMPLATE_REL = os.path.join('linux-docker', 'setup', 'install-release.run-line')
 INSTALLER_REL = os.path.join('linux-docker', 'setup', 'install-release.sh')
@@ -71,10 +71,38 @@ SLUG = 'liveappbase/github-self-hosted-runner'
 STUDIO_WAITS = ('tools/render-linux-line is not in this tree: the cells render the line with the renderer the release '
                 'build uses (X-6\'), studio\'s step 1 of the W4 LANDING ORDER; they wait for it, and never use a copy')
 SYS_PATH = '/usr/bin:/bin:/usr/sbin:/sbin'
-RS_PATH = '/ysya/runscaler/releases/download/v%s/runner-linux-amd64.tar.gz'
-RSCALER = b'the cells\' runscaler v0.22.0 tarball\n'          # the pinned download (03's TGZ_SHA is pinned to it)
-WAYBACK = b'the cells\' runscaler v0.12.0 tarball\n'          # the way-back download (WAYBACK_TGZ_SHA)
-RS_DL = {'runner-linux-amd64.tar.gz': RSCALER, 'runner-v0.12.0-linux-amd64.tar.gz': WAYBACK}   # RS_USER's ~/build/dl
+FORK_PATH = '/liveappbase/runscaler/releases/download/v%s/runner-linux-amd64.tar.gz'   # a tag N.N.N-liveapp.N
+PIN_V, WB_V = runscaler_pins()['PINNED'], runscaler_pins()['WAYBACK']     # 03's (a pin edit is no test edit)
+WB_DL = 'runner-v%s-linux-amd64.tar.gz' % WB_V                              # the way back's download (03's dl_of)
+
+
+def rs_path(tag):
+    """the path of runscaler TAG's release download (rs_url: our fork's for N.N.N-liveapp.N, else upstream's)"""
+    return rs_url(tag)[len('https://github.com'):]
+
+
+def next_tag(pinned):
+    """the fork release a pin edit moves to: A5's (0.23.0-liveapp.3), or after A5 the fork's next one"""
+    m = re.fullmatch(r'([0-9]+\.[0-9]+\.[0-9]+)-liveapp\.([0-9]+)', pinned)
+    return '%s-liveapp.%d' % (m.group(1), int(m.group(2)) + 1) if m else '0.23.0-liveapp.3'
+
+
+def a5(tree, tag):
+    """A5's edit of a release tree's 03 (the D81 docker plan): PINNED the fork's TAG, WAYBACK the pin before (PIN_V);
+    the sha256 lines are the fixture's (Host.release pins them)"""
+    p = os.path.join(tree, 'linux-docker', 'setup', '03-runscaler.sh')
+    with open(p) as f:
+        text = f.read()
+    for old, new in (('\nPINNED=%s\n' % PIN_V, '\nPINNED=%s\n' % tag),
+                     ('\nWAYBACK=%s\n' % WB_V, '\nWAYBACK=%s\n' % PIN_V)):
+        if text.count(old) != 1:
+            raise AssertionError('03: not one %r line' % old)
+        text = text.replace(old, new)
+    with open(p, 'w') as f:
+        f.write(text)
+RSCALER = b'the cells\' pinned runscaler tarball\n'          # the pinned download (03's TGZ_SHA is pinned to it)
+WAYBACK = b'the cells\' way-back runscaler tarball\n'          # the way-back download (WAYBACK_TGZ_SHA)
+RS_DL = {'runner-linux-amd64.tar.gz': RSCALER, WB_DL: WAYBACK}   # RS_USER's ~/build/dl
 BINARY = b'the cells\' runscaler binary\n'                    # ~/bin/runner of a host that runs the pinned one
 OLD = 'v0.2.0'
 OLD_SHA = 'a' * 64
@@ -218,7 +246,7 @@ class Host:
                    CURL.replace('@PORT@', str(self.hub.port)).replace('@CA@', os.path.join(self.root, 'ca.pem')), 0o755)
         os.makedirs(os.path.join(self.root, 'updater'))
         os.chmod(os.path.join(self.root, 'updater'), 0o1777)
-        self.serve(RS_PATH % '0.22.0', RSCALER)
+        self.serve(rs_path(PIN_V), RSCALER)
         self.n = 0
 
     # ---- plumbing
@@ -344,7 +372,7 @@ class Host:
             self.write(os.path.join(h, 'bin', 'runner'), BINARY, 0o755)
             os.makedirs(os.path.join(h, '.config', 'runner'), exist_ok=True)
             if wayback:
-                self.write(os.path.join(h, 'build', 'dl', 'runner-v0.12.0-linux-amd64.tar.gz'), WAYBACK)
+                self.write(os.path.join(h, 'build', 'dl', WB_DL), WAYBACK)
                 self.own(u, os.path.join(h, 'build'))
         for d in ('bin', '.config'):
             self.own(u, os.path.join(h, d))
@@ -618,7 +646,7 @@ class TheLine(unittest.TestCase):
         h.line(h.run, rel, rc=0)
         h.line(h.rs, rel, rc=0)
         self.assertEqual(h.hub.paths().count(rel.path), 2, h.hub.paths())          # the premise: both were sent
-        self.assertIn(RS_PATH % '0.22.0', h.hub.paths())
+        self.assertIn(rs_path(PIN_V), h.hub.paths())
         self.assertEqual([p for p, hd in h.hub.requests if 'authorization' in hd], [])
 
 
@@ -950,13 +978,13 @@ class Switch(unittest.TestCase):
         h.seed(h.rs)
         h.settle(h.rs, rel)
         gate = threading.Event()
-        h.serve(RS_PATH % '0.22.0', RSCALER, delay=gate)
+        h.serve(rs_path(PIN_V), RSCALER, delay=gate)
         self.addCleanup(gate.set)
         ev = threading.Event()
-        h.hub.arrived[RS_PATH % '0.22.0'] = ev
+        h.hub.arrived[rs_path(PIN_V)] = ev
         p1 = h.start(h.rs, rel)
         self.assertTrue(ev.wait(120), 'the first run never reached its download')
-        h.serve(RS_PATH % '0.22.0', RSCALER)       # a second run that is not refused gets its download at once
+        h.serve(rs_path(PIN_V), RSCALER)       # a second run that is not refused gets its download at once
         asked = h.hub.paths().count(rel.path)
         p2 = h.start(h.rs, rel)
         o2, _ = p2.communicate(timeout=300)
@@ -1196,10 +1224,10 @@ class Downloads(unittest.TestCase):
         b = h.seed(h.rs)
         h.settle(h.rs, rel)
         before = h.tree(b)
-        h.serve(RS_PATH % '0.22.0', b'another runscaler\n')
+        h.serve(rs_path(PIN_V), b'another runscaler\n')
         r = h.line(h.rs, rel, rc=1)
-        self.assertEqual(finals(r), ['REFUSE v0.3.0: the download of runscaler v0.22.0 failed, or its sha256 is not '
-                                     '03-runscaler.sh\'s TGZ_SHA: nothing changed'], r.stdout)
+        self.assertEqual(finals(r), ['REFUSE v0.3.0: the download of runscaler v%s failed, or its sha256 is not '
+                                     '03-runscaler.sh\'s TGZ_SHA: nothing changed' % PIN_V], r.stdout)
         self.assertEqual(h.tree(b), before)
         self.assertEqual(h.leftovers(h.rs), [])
 
@@ -1223,32 +1251,63 @@ class Downloads(unittest.TestCase):
         under the candidate's name for it, KEPT. MUTANT: looked up by the candidate's name -> the pin-move row is
         NOT KEPT (red)."""
         for name, place in (('pin moved', [('build', 'runner-linux-amd64.tar.gz', WAYBACK)]),
-                            ('in a prev', [('build.prev.20261101T000000Z', 'runner-v0.12.0-linux-amd64.tar.gz',
+                            ('in a prev', [('build.prev.20261101T000000Z', WB_DL,
                                             WAYBACK)])):
             with self.subTest(name):
                 h, rel = self.rig(place)
                 r = h.line(h.rs, rel, rc=0)
                 self.assertRegex(r.stdout, r'(?m)^KEPT /home/%s/build[^ ]*/dl/runner-[^ ]+ as '
-                                           r'~/build/dl/runner-v0\.12\.0-linux-amd64\.tar\.gz$' % h.rs)
+                                           r'~/build/dl/%s$' % (h.rs, re.escape(WB_DL)))
                 h.installed(h.rs, rel, dl={'runner-linux-amd64.tar.gz': RSCALER,
-                                           'runner-v0.12.0-linux-amd64.tar.gz': WAYBACK})
+                                           WB_DL: WAYBACK})
                 self.assertEqual(last(r), 'DONE v0.3.0: nothing else to do', r.stdout)
 
     def test_y3_no_way_back_copy_is_not_kept_never_a_refusal_and_control_a_name_of_other_bytes(self):
         """None anywhere, or a file of the candidate's name with other bytes: NOT KEPT, a NEXT line that names the way
         back's download, DONE exit 0; the other bytes are never copied."""
         for name, place in (('none', []), ('the name, other bytes',
-                                           [('build', 'runner-v0.12.0-linux-amd64.tar.gz', b'other bytes\n')])):
+                                           [('build', WB_DL, b'other bytes\n')])):
             with self.subTest(name):
                 h, rel = self.rig(place)
                 r = h.line(h.rs, rel, rc=0)
-                self.assertIn('NOT KEPT: no runscaler v0.12.0 download (none has the way back\'s sha256, '
-                              'WAYBACK_TGZ_SHA)', r.stdout)
+                self.assertIn('NOT KEPT: no runscaler v%s download (none has the way back\'s sha256, '
+                              'WAYBACK_TGZ_SHA)' % WB_V, r.stdout)
                 self.assertEqual(finals(r), ['DONE v0.3.0',
-                                             'NEXT as %s: the way back\'s runscaler v0.12.0 download is NOT KEPT: the '
+                                             'NEXT as %s: the way back\'s runscaler v%s download is NOT KEPT: the '
                                              'README\'s "runscaler: the release this one pins, and the way back" '
-                                             'downloads it, when you take the way back' % h.rs], r.stdout)
+                                             'downloads it, when you take the way back' % (h.rs, WB_V)], r.stdout)
                 h.installed(h.rs, rel, dl={'runner-linux-amd64.tar.gz': RSCALER})
+
+    def test_a5_the_fork_tag_is_downloaded_from_the_fork_and_v0_22_0_is_kept_as_the_way_back(self):
+        """review r2, Codex P1-1: A5's edit of 03 (PINNED the fork's tag next_tag, WAYBACK PIN_V, the pin
+        before) through the release install as RS_USER: the pinned download comes from liveappbase/runscaler's release
+        of that tag (never ysya's), and PIN_V's tarball, the current tree's pinned file, is KEPT under its way-back
+        name. Control: a tag that is not N.N.N or N.N.N-liveapp.N (fill the pin at A5) is refused, nothing changed."""
+        for tag, ok in ((next_tag(PIN_V), True), ('0.23.0-liveapp', False), ('0.23.0-rc.1', False)):
+            with self.subTest(tag):
+                h = Host(self)
+                rel = h.release('v0.3.0', edit=lambda tree, tag=tag: a5(tree, tag))
+                h.serve(FORK_PATH % tag, RSCALER)
+                h.seed(h.run)
+                h.line(h.run, rel, rc=0)
+                b = h.seed(h.rs)
+                h.settle(h.rs, rel, wayback=False)
+                h.write(os.path.join(b, 'dl', 'runner-linux-amd64.tar.gz'), WAYBACK)   # PIN_V's, the pin before
+                h.own(h.rs, b)
+                before = h.tree(b)
+                r = h.line(h.rs, rel, rc=0 if ok else 1)
+                if not ok:
+                    self.assertIn('fill the pins at A5', r.stdout)
+                    self.assertEqual(h.tree(b), before)
+                    self.assertNotIn(FORK_PATH % tag, h.hub.paths())
+                    continue
+                self.assertIn(FORK_PATH % tag, h.hub.paths())
+                self.assertEqual([x for x in h.hub.paths() if 'runscaler' in x], [FORK_PATH % tag])
+                self.assertIn('OK   runscaler v%s downloaded' % tag, r.stdout)
+                self.assertRegex(r.stdout, r'(?m)^KEPT /home/%s/build[^ ]*/dl/runner-linux-amd64\.tar\.gz as '
+                                           r'~/build/dl/runner-v%s-linux-amd64\.tar\.gz$' % (h.rs, re.escape(PIN_V)))
+                h.installed(h.rs, rel, dl={'runner-linux-amd64.tar.gz': RSCALER,
+                                           'runner-v%s-linux-amd64.tar.gz' % PIN_V: WAYBACK})
 
 
 @needs_container
@@ -1320,8 +1379,8 @@ class Next(unittest.TestCase):
             'DONE v0.3.0',
             'NEXT as %s: bin/runner-start is not this release\'s: the next pool-image.sh up installs it (or '
             '03-runscaler.sh real: README Install step 9)' % h.rs,
-            'NEXT as %s: this release pins runscaler v0.22.0, and another one runs: the runscaler step, a person\'s, at '
-            'a quiet time (README "runscaler: the release this one pins, and the way back")' % h.rs], r.stdout)
+            'NEXT as %s: this release pins runscaler v%s, and another one runs: the runscaler step, a person\'s, at '
+            'a quiet time (README "runscaler: the release this one pins, and the way back")' % (h.rs, PIN_V)], r.stdout)
 
     def test_f4_a_file_the_release_adds_to_installs_is_named_on_a_host_past_install_step_9(self):
         """opus r1 F4 (fix round 1; its probe p5 measured the shape): the release adds bin/new-thing to 03-runscaler.sh's
