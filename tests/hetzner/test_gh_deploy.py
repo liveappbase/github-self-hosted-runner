@@ -15,9 +15,12 @@ its `hz-docker` line (`hz-docker: the image recipe changed (...)`), writing no S
   names its image): the old image runs, and the next pass prints no recipe line. (b) R1 already rolled the new image
   back (V rejected, STOP ROLLED BACK): Install step 3 with the release before's files, then `retry hz-docker` (status
   names it as that STOP's next step); rebuild has nothing to switch: the old image runs, and the next pass prints no
-  recipe line. Control: (b)'s lines without the release before's files: the recipe line remains. The way back after the
-  passes switched to a newer release on this recipe (`back hz-docker`, N-2), and after R1 rolled that switch back
-  (`retry hz-docker`, with or without the release before's files first: build review r1, opus F4), are
+  recipe line. Control: (b)'s lines without the release before's files: the recipe line remains. The README names the
+  release before's files once, before the branches: on a host that took this release's runscaler step, the runscaler
+  way back first (the release before's 03 refuses the fork's runner: the D81 docker plan's A5, review r1 P2-1), then
+  Install step 3 with the release before's files and Install step 4 as the release before's README gives it. The way
+  back after the passes switched to a newer release on this recipe (`back hz-docker`, N-2), and after R1 rolled that
+  switch back (`retry hz-docker`, with or without the release before's files first: build review r1, opus F4), are
   test_recipe_follows.TheWayBack.
 - The README's H4 section names these lines, in this order (Text, runs anywhere).
 Install step 3 is modelled by ~/build/image/ alone (the updater reads a recipe by its hash: the release before's
@@ -223,24 +226,28 @@ class Text(unittest.TestCase):
                 'candidate runner <runner version>',
                 "ssh <RS_USER>@<host> '~/bin/runner-updater status'",
                 'The way back',
+                'first take the way back to v',        # the runscaler the release before pins (A5 r1 P2-1)
+                "Install step 3 with the release before's files for both users, and Install step 4 as the release "
+                "before's README gives it",
                 'The passes switched the pool to a newer runner release',
                 'no pass switches to it again',
                 "ssh <RS_USER>@<host> '~/bin/runner-updater back hz-docker'",
-                "Install step 3 with the release before's files for both users",
+                "also install the release before's files",
                 'The passes switched the pool to a newer runner release on the new image, and R1 has rolled it back',
                 '`STOP ROLLED BACK`',
                 'the image before runs already',
                 'only when `status` names it as a STOP\'s next step',
                 'the next pass may switch the pool to that version again, on the new image recipe',
                 'When the new recipe is the fault',
-                "Install step 3 with the release before's files for both users, then Install step 4 with this release's "
-                'lines, then the same line',
+                "first install the release before's files, then the same line",
                 "the passes switch to that version only once RUN_USER's pass has built it with the release before's "
                 'recipe',
                 "ssh <RS_USER>@<host> '~/bin/runner-updater retry hz-docker'",
                 'You ran steps 2 and 3',
+                "install the release before's files, then, as RS_USER, the switch back",
                 "~/bin/runner-updater rebuild hz-docker <runner version>",
                 'R1 has rolled',
+                "install the release before's files, then this line",
                 "~/bin/runner-updater retry hz-docker",
                 'nothing to switch')
         at = 0
@@ -249,7 +256,7 @@ class Text(unittest.TestCase):
             self.assertGreaterEqual(i, 0, 'not found after the one before it: %r' % w)
             at = i + len(w)
         self.assertNotIn('STOP recipe changed', flat)               # W2 M-1: it is no STOP and holds nothing
-        self.assertIn('Install step 4 with this release\'s lines', flat)
+        self.assertNotIn('Install step 4 with this release\'s lines', flat)   # its 03 refuses the fork's runner
 
 
 if __name__ == '__main__':
