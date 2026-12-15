@@ -30,8 +30,8 @@
 # registers a NEW set is rendered only with the unit stopped (a crash restart must not register it before the
 # operator's go).
 # THE RUNSCALERS (runscaler 0.12 bump, slice H2a; the H2 plan's M-2; runscaler 0.22 bump H3, D1): the two this
-# release knows, in ONE block (below): PINNED (v0.22.0: TGZ_SHA, its release tarball's sha256,
-# ~/build/dl/runner-linux-amd64.tar.gz of Install step 4; BIN_SHA, its `runner`'s) and WAY-BACK (v0.12.0, the release
+# release knows, in ONE block (below): PINNED (v0.23.0-liveapp.3: TGZ_SHA, its release tarball's sha256,
+# ~/build/dl/runner-linux-amd64.tar.gz of Install step 4; BIN_SHA, its `runner`'s) and WAY-BACK (v0.22.0, the release
 # before: WAYBACK_TGZ_SHA, WAYBACK_BIN_SHA). pool-image.sh reads BIN_SHA and WAYBACK_BIN_SHA from this file as data.
 # A version is a tag (TAGRE): upstream's N.N.N (ysya/runscaler) or our fork's N.N.N-liveapp.N (liveappbase/runscaler,
 # the D81 docker plan's A5, which moves today's pin to WAY-BACK). THE RUNSCALERS' FORM: a version that is not a tag, a
@@ -44,7 +44,7 @@
 # one, real leaves it as it is and validates with it. real and render REFUSE, before anything changes, a ~/bin/runner
 # that is neither the pinned runscaler (BIN_SHA) nor the way-back one (WAYBACK_BIN_SHA), by sha256, naming
 # `pool-image.sh runscaler`, the one step that changes it: an image switch (a person's up, the updater's switch) runs
-# on v0.22.0, or after a way back on v0.12.0.
+# on v0.23.0-liveapp.3, or after a way back on v0.22.0.
 # THE STAGE (runscaler 0.12 bump, slice H2b-1; the H2 plan's M-3 (c) and (d), R-1, R-2): `stage VERSION RULE`, run by
 # `pool-image.sh runscaler` under its lock, after its preconditions (it restarts runscaler itself, after this). VERSION
 # is PINNED or WAYBACK (else usage, or REFUSE). In order: config.toml must name ONE image (the image the render names:
@@ -195,15 +195,16 @@ B=$HOME/build; POOL=$R/pool.env; [ "$MODE" != preview ] || POOL=$PPOOL
 D1=unix:///home/${RUN_USER}/run/docker.sock
 LOGF=/home/${RS_USER}/.config/runner/runner.log   # RUNSCALER'S LOG (the header): what the render's log-file names
 # THE RUNSCALERS (the header): PINNED, then WAY-BACK
-PINNED=0.22.0
-TGZ_SHA=b37e6d4c27d937b6e2c9f7fefb3f1f0cbf0391896dbc9f943e81698556316b27
-BIN_SHA=4ae4b0f34d9736e8ae0f68afbb8a4f83e3350b1804ec63bb37490e3ed0c9082e
-WAYBACK=0.12.0
-WAYBACK_TGZ_SHA=76a8130fd553cfff5437fe70dd6ec1badd723469ea13e1679958d0200b67794c
-WAYBACK_BIN_SHA=4b8b45ae91430bd20391837955d0e44a90127ae8383710930596c302b2ffae74
+PINNED=0.23.0-liveapp.3
+TGZ_SHA=17474de96336bfbfd4339acec61065ed3ffb7a530e52ec40ac84ab695282fad1
+BIN_SHA=a15f9007503cf5a70f9f6132398a137c906ecbb19440070df8a975a6e1d52109
+WAYBACK=0.22.0
+WAYBACK_TGZ_SHA=b37e6d4c27d937b6e2c9f7fefb3f1f0cbf0391896dbc9f943e81698556316b27
+WAYBACK_BIN_SHA=4ae4b0f34d9736e8ae0f68afbb8a4f83e3350b1804ec63bb37490e3ed0c9082e
 # ADVERTISING: the runscalers (their `runner`'s sha256) that tell GitHub only the slots a set can get now, so the sets'
-# max-runners may add up to more than `concurrent` (THE EXTRA SETS, the header). None of the two above does.
-ADVERTISING=""
+# max-runners may add up to more than `concurrent` (THE EXTRA SETS, the header). Our fork's releases do (from
+# v0.23.0-liveapp.3); upstream's do not.
+ADVERTISING="a15f9007503cf5a70f9f6132398a137c906ecbb19440070df8a975a6e1d52109"
 RB=$HOME/bin/runner   # ONE DOOR (the header)
 dl_of() {   # dl_of VERSION: its download (THE RUNSCALERS, ONE DOOR): the pinned one's is Install step 4's file
   if [ "$1" = "$PINNED" ]; then echo "$B/dl/runner-linux-amd64.tar.gz"; else echo "$B/dl/runner-v$1-linux-amd64.tar.gz"; fi

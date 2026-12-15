@@ -6,8 +6,8 @@
 #   accept: the same line with `accept` — ends the release once a job passed on the new image: the kept rollback is
 #           removed, so the NEXT release's `up` keeps this config. Until then an `up` to another image refuses. It
 #           closes the release whose image config.toml RUNS, whatever build records there are by then.
-#   runscaler [VERSION]: the same line with `runscaler` — THE RUNSCALER STEP (below): runscaler v0.22.0, the one this
-#           release pins, into ~/bin/runner, at a quiet time; with VERSION 0.12.0, the way back.
+#   runscaler [VERSION]: the same line with `runscaler` — THE RUNSCALER STEP (below): the runscaler this release pins
+#           (03's PINNED), into ~/bin/runner, at a quiet time; with VERSION 03's WAYBACK, the way back.
 #   runscaler-check: the same line with `runscaler-check` (no ServerAliveInterval needed) — THE CHECK THE NEXT DAY
 #           (below): what runscaler did since the step. It only reads.
 # THE BUILD RECORD (02-d1.sh's header gives its form): `up VERSION` reads RUN_USER's ~/run/builds/<VERSION>-<RECIPE>,
@@ -42,8 +42,8 @@
 #       rollback is config.toml byte for byte) and no runscaler ran config.toml; `systemctl --user start runscaler`
 #       when an open release's config.toml ran before its unit stopped (a back would undo that run's change); else the
 #       step for the runscaler ~/bin/runner is (step_line: `pool-image.sh runscaler`; on a host of the way-back
-#       runscaler both lines, each with its case: `pool-image.sh runscaler 0.12.0` on a host that took the way back, Opus
-#       F2: the bare line would put v0.22.0 back; and the bare line to finish a step to v0.22.0 a cut stopped between its
+#       runscaler both lines, each with its case: `pool-image.sh runscaler <WAYBACK>` on a host that took the way back, Opus
+#       F2: the bare line would put the pinned one back; and the bare line to finish a step to the pinned one a cut stopped between its
 #       two renames, review r1 of H2c, opus F3: nothing on disk tells the two apart).
 # back: puts config.toml.pre-image back with NO 03 (no build, no GitHub), only when the image is ALL it changes (THE
 #       CONFIG COMPARE), or config.toml never ran (installed at or after runscaler's last start: a 03 run outside
@@ -63,7 +63,7 @@
 #       and its idle restart, and a back puts the config kept before it back: no hand step (README, "The log-file
 #       line").
 # ONE DOOR (runscaler 0.12 bump, slice H2a; the H2 plan's M-1): an image switch never changes ~/bin/runner. 03 names the
-#       two runscalers this release knows (THE RUNSCALERS: BIN_SHA, the pinned v0.22.0, and WAYBACK_BIN_SHA, v0.12.0),
+#       two runscalers this release knows (THE RUNSCALERS: BIN_SHA, the pinned one, and WAYBACK_BIN_SHA, the way back),
 #       which this script reads from $S03 as data (pin03; PINS checks $S03 first); `up` refuses before anything else
 #       when ~/bin/runner is neither, naming `pool-image.sh runscaler`, the one step that changes it.
 # THE RUNSCALER STEP, `runscaler [VERSION]` (runscaler 0.12 bump, slice H2b-1; the H2 plan's M-3, R-1 to R-6): the one
@@ -148,8 +148,8 @@
 #       not known). Records before T are an older process's, and are not read. THE ANSWER, one: the first that holds, in
 #       this order: no process (the unit not active, or MainPID 0); CHANGED DURING THE CHECK (the two unit reads differ:
 #       another process); STARTING (a binary that is neither of 03's runscalers, or one it cannot read, while the unit
-#       started under a minute ago: runner-start's checks before its exec); v0.22.0 is not running (03's PINNED is not
-#       the running binary: the way back's v0.12.0, which is right after the way back, or one this release does not
+#       started under a minute ago: runner-start's checks before its exec); v<PINNED> is not running (03's PINNED is not
+#       the running binary: the way back's, which is right after the way back, or one this release does not
 #       know: F-5, no log rule); DOES NOT SERVE (THE RUNS RULE: the way back if it stays so); NO LOG (runner.log missing,
 #       not a regular file, unreadable, or no record since the start); THE STEP'S START IS NOT KNOWN (no stamp, or one
 #       of another binary: the step again, whose DONE ALREADY writes it); the way back (its two lines: wayback_lines, as
@@ -168,7 +168,7 @@
 #       first `Starting scale sets` record at or after the new process's start, in runner.log.1 (a rotation since) or
 #       runner.log (stamp_write); DONE ALREADY writes it only when there is none of VERSION's BIN_SHA, so a later
 #       restart never moves T. No stamp written: a WARN, and the check names the step again.
-# THE KEPT TARBALL (runscaler 0.22 bump H3, M-D, F-6): the way back's download, ~/build/dl/runner-v0.12.0-linux-amd64.tar.gz
+# THE KEPT TARBALL (runscaler 0.22 bump H3, M-D, F-6): the way back's download, ~/build/dl/runner-v<WAYBACK>-linux-amd64.tar.gz
 #       (dl_of), kept from Install step 3's ~/build.prev.*/dl by the README's one line after step 3: when it is there
 #       by its WAYBACK_TGZ_SHA (kept_wb), the way back's lines (wayback_lines, again) name it first, and no download.
 # ONE RUN AT A TIME: a lock in ~/.config/runner. An ssh drop with no pty can leave the old run alive; a new one then
@@ -609,7 +609,7 @@ PROCFS=/proc
 STATE=$HOME/.local/state/runner-updater; J=$STATE/window; WINDOWS=$STATE/windows; KEEPP=$R/config.toml.prev; CORE=$B/core
 CORECOPY=$STATE/pass/state.json   # THE CORE STATE COPY (the header): the updater's, written before its switch; up's idle pair reads it
 # What 03 runs, and what it installs from ~/build before it validates, by sha256 (the header says why).
-PINS="$S03=aa2a17a6a94854694e31e1f91b2689576587d66803e6a8488442a9c1f290adb0
+PINS="$S03=46454025be96ff4227a1060b2aa54983ad45a5ede6e578ba60f2e79eee4dc61f
 $B/bin/runner-start=64870ccf0cf0010eb5feedaab0cdb2bc08681cfdbac51996aa54faf820161987
 $B/bin/pool-ready=b0bdac8b19f4e70c130a6bb7f4cac2507b9211c7c103d6be7a70c03706e32d71
 $B/bin/validate-class=08fc9691e1d34ff941a8e0c3e965509486e8d24423609ca3fc4413e49d0bac69

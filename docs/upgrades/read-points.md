@@ -3,7 +3,7 @@
 runscaler (ysya/runscaler) moves fast, and each host pins its own version:
 
 - the Studio: `setup/downloads.manifest`, the `runner-darwin-arm64.tar.gz` line (v0.22.1 when this file was written; now v0.23.0-liveapp.2, our MIT copy of v0.23.0 with the Tart drain fix, from liveappbase/runscaler: for a bump, FROM is v0.23.0 plus our commits, which a new copy must carry or drop on purpose);
-- the Linux host: `linux-docker/setup/03-runscaler.sh`, `PINNED=` (v0.22.0 when this file was written).
+- the Linux host: `linux-docker/setup/03-runscaler.sh`, `PINNED=` (v0.22.0 when this file was written; now v0.23.0-liveapp.3, our MIT copy of v0.23.0 with the drain fix and one pool of slots per host, from liveappbase/runscaler: for a bump, FROM is v0.23.0 plus our commits, which a new copy must carry or drop on purpose).
 
 A read point is a place where this repository's code depends on what runscaler writes or does: a log message and its
 keys, a `/healthz` field, a `runner validate` line, a config key, or an interface. The tables below list them, one half

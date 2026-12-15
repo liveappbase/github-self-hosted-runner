@@ -1,10 +1,11 @@
 """A5's pin edit is a pin edit only (the D81 docker plan, A5; review r3, Codex P1-2): A5 moves 03's PINNED to the fork's
 release (N.N.N-liveapp.N, downloaded from liveappbase/runscaler) and today's pin to WAYBACK (v0.22.0, from
 ysya/runscaler). Its commit changes 03's pin block, pool-image.sh's PINS line (03's new sha256) and the text that names
-the two versions (03's header and linux-docker/README.md); no test. a5_tree makes that edit in a copy of this tree, as
-mechanically as the plan states it (after A5: the next pin edit of the same kind, the fork's next tag), and the cell
-runs the one-door suite (test_one_door.py) there: it must pass, with the README's download from the fork's release
-for the new pin and the exact upstream digests kept for the way back.
+the two versions (03's header and linux-docker/README.md); no test of the pin. (A5's own commit also edited
+test_gh_deploy's README cell, for the way back to the release before that it added.) a5_tree makes that edit in a
+copy of this tree, as mechanically as the plan states it (after A5: the next pin edit of the same kind, the fork's
+next tag), and the cell runs the one-door suite (test_one_door.py) there: it must pass, with the README's download
+from the fork's release for the new pin and the exact upstream digests kept for the way back.
 Controls, each RED in the same copy: the README's pinned download left on upstream's release, and a way-back digest
 that is not v0.22.0's. Container cells (test_one_door's Pool cells need a container): one module of the container
 suite, run alone (a Pool cell needs /home/root to itself)."""
