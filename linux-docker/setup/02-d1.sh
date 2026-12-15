@@ -49,10 +49,11 @@ set -euo pipefail
 # this script; linux-docker/host.conf.example names each key. Absent, not root's, writable by another user, a line that
 # is not KEY=value, any key twice (read or not) or a key missing: REFUSE on stderr, exit 1, before anything else runs.
 HOST_CONF=/etc/liveapp-ci/host.conf
+HOST_OWNERS=root   # who may own HOST_CONF: only 03's preview, after this block, widens it
 host_conf() {   # host_conf SCRIPT KEY...: each named KEY's line in HOST_CONF sets that variable
   local me=$1 l k o seen=" "; shift
   o=$(stat -c '%a %U' "$HOST_CONF" 2>/dev/null) || { echo "$me: REFUSE no host config $HOST_CONF (linux-docker/README.md)" >&2; exit 1; }
-  [[ $o =~ ^[0-7][0145][0145]\ root$ ]] || { echo "$me: REFUSE $HOST_CONF must be root's and writable by root only: [$o]" >&2; exit 1; }
+  [[ $o =~ ^[0-7][0145][0145]\ $HOST_OWNERS$ ]] || { echo "$me: REFUSE $HOST_CONF must be $HOST_OWNERS's and writable by its owner only: [$o]" >&2; exit 1; }
   while IFS= read -r l || [ -n "$l" ]; do
     case $l in ''|'#'*) continue ;; esac
     [[ $l =~ ^([A-Z][A-Z0-9_]*)=([A-Za-z0-9][A-Za-z0-9._:/-]*)$ ]] || { echo "$me: REFUSE $HOST_CONF: want KEY=value, got [$l]" >&2; exit 1; }

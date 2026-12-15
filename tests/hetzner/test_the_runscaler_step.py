@@ -58,7 +58,7 @@ import types
 import unittest
 
 from tests.hetzner import test_next_day as nd   # the check the next day, as its README line runs it (Stamp)
-from tests.hetzner.support import REPO, Pool, digest, healthz, needs_container, ref, sha256_file
+from tests.hetzner.support import REPO, Pool, digest, healthz, needs_container, ref, rs_url, runscaler_pins, sha256_file
 from tests.hetzner.test_one_door import binary, files, unknown
 from tests.hetzner.test_render import (H1HEAD, UPOLD, UPOLDV, UPNEW, UPV, WAYBACK_MARK, Before, assignment, fixture,
                                        function, older, starts, way_back)
@@ -69,11 +69,10 @@ S03 = os.path.join(REPO, 'linux-docker', 'setup', '03-runscaler.sh')
 PIMG = os.path.join(REPO, 'linux-docker', 'setup', 'pool-image.sh')
 RR = os.path.join(REPO, 'linux-docker', 'setup', 'runner-release.sh')
 README = os.path.join(REPO, 'linux-docker', 'README.md')
-PINNED, WAYBACK = '0.22.0', '0.12.0'
+PINNED, WAYBACK = runscaler_pins()['PINNED'], runscaler_pins()['WAYBACK']    # 03's (a pin edit is no test edit)
 V2, V2V = digest(12), '2.330.1'   # on_pinned's image, and the runner version its record names
 STATE = os.path.join(Pool.STATE, 'state.json')
 WBDL = 'runner-v%s-linux-amd64.tar.gz' % WAYBACK
-URL = 'https://github.com/ysya/runscaler/releases/download/v%s/runner-linux-amd64.tar.gz'
 KEPT_LINE = ("  use the kept copy: ~/build/dl/%s is v%s's download (its sha256 checked), so no download"
              % (WBDL, WAYBACK))   # THE KEPT TARBALL's line (pool-image.sh's wayback_lines)
 H1_CASE = '  run|validate) args=("$mode") ;;\n'   # b2eb739's runner-start: it reads no selector (the plan's r3, Opus F2)
@@ -487,8 +486,9 @@ class Readme(unittest.TestCase):
             self.assertIn(w, sec)
         hand = readme().split('Do not run 03-runscaler.sh by hand on the running pool', 1)[1].split('\n', 1)[0]
         for w in ('that `up` names the line that finishes it', '`pool-image.sh runscaler`, or, on a host whose runscaler '
-                  'is v0.12.0, both `pool-image.sh runscaler 0.12.0` (a host that took the way back) and `pool-image.sh '
-                  'runscaler` (a step to v0.22.0 that a cut stopped before v0.22.0 replaced the binary)',
+                  'is v%s, both `pool-image.sh runscaler %s` (a host that took the way back) and `pool-image.sh '
+                  'runscaler` (a step to v%s that a cut stopped before v%s replaced the binary)'
+                  % (WAYBACK, WAYBACK, PINNED, PINNED),
                   '`pool-image.sh back` while one is', 'over a config.toml runscaler never ran'):
             self.assertIn(w, hand)
 
@@ -498,11 +498,11 @@ class Readme(unittest.TestCase):
         forward again: the step with no version, from Install step 4's download."""
         sec = self.section()
         self.assertIn('from the download Install step 4 kept (`~/build/dl/%s`' % WBDL, sec)
-        dl = "mkdir -p ~/build/dl && curl -fsSL -o ~/build/dl/%s %s'" % (WBDL, URL % WAYBACK)
+        dl = "mkdir -p ~/build/dl && curl -fsSL -o ~/build/dl/%s %s'" % (WBDL, rs_url(WAYBACK))
         self.assertIn(dl, sec)
         self.assertLess(sec.index('Install step 4 kept'), sec.index(dl))
         self.assertIn("'bash -s -- runscaler %s' < linux-docker/setup/pool-image.sh" % WAYBACK, sec)
-        self.assertEqual(readme().count(URL % WAYBACK), 1)
+        self.assertEqual(readme().count(rs_url(WAYBACK)), 1)
 
     def test_the_warn_is_expected_and_its_fix_is_never_run(self):
         """F7 (H3 D3d): v0.22.0's start WARN is expected; its fix (v0.22.0: `runner service install … --force`;
@@ -999,7 +999,7 @@ class Keep(unittest.TestCase):
         before = files(p)
         r = step(p)
         self.assertEqual(r.returncode, 1, r.stdout[-4000:] + r.stderr)
-        self.assertIn(URL % PINNED, r.stdout)
+        self.assertIn(rs_url(PINNED), r.stdout)
         self.assertEqual(files(p), before)
         self.assertTrue(os.path.lexists(p.rpath('config.toml.pre-image')))
 
@@ -1172,8 +1172,8 @@ class PendingLines(unittest.TestCase):
                     self.assertRegex(fail, (LINE % re.escape('pool-image.sh runscaler %s' % WAYBACK))
                                      + r' \(on a host that took the way back\)')
                     self.assertRegex(fail, (LINE % re.escape('pool-image.sh runscaler'))
-                                     + r' \(to finish a step to v0\.22\.0 that a cut stopped before v0\.22\.0 replaced '
-                                       r'the binary\)')
+                                     + re.escape(' (to finish a step to v%s that a cut stopped before v%s replaced '
+                                                 'the binary)' % (PINNED, PINNED)))
                     r = step(p, *line.split()[2:])
                     self.assertEqual(r.returncode, 0, r.stdout[-4000:] + r.stderr)
                     want = g.wb if line.endswith(WAYBACK) else g.bin
@@ -1588,12 +1588,12 @@ class Refusals(unittest.TestCase):
                  # H3 A1: v0.9.5, the way back before H3, is one no more (red on 79cd257, whose WAYBACK it was)
                  ('v0.9.5', None, ('0.9.5',), 'runscaler v0.9.5 is not one this release knows: v%s' % PINNED),
                  ('no download', lambda g, p: os.remove(os.path.join(p.build, 'dl', 'runner-linux-amd64.tar.gz')),
-                  (), URL % PINNED),
+                  (), rs_url(PINNED)),
                  ('a download of other bytes',
                   lambda g, p: append(os.path.join(p.build, 'dl', 'runner-linux-amd64.tar.gz'), b'x'),
-                  (), URL % PINNED),
+                  (), rs_url(PINNED)),
                  ('no way-back download', lambda g, p: os.remove(os.path.join(p.build, 'dl', WBDL)), (WAYBACK,),
-                  URL % WAYBACK),
+                  rs_url(WAYBACK)),
                  ('a stop in progress', lambda g, p: p.set_unit(drain_until=p.clock() + 600), (), 'run this again'))
         for why, plant, args, says in cases:
             with self.subTest(why):

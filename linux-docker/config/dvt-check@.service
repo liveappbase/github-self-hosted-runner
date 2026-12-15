@@ -1,0 +1,14 @@
+# systemd SYSTEM unit (root): installed as /etc/systemd/system/dvt-check@.service by the D81 root change;
+# dvt-check.socket starts one per connection, with the connection as stdin and stdout. ROOT: as dvtest, dvtest's code
+# could ptrace it and make it lie. dvt-reaper --check reads its line within 2 s; 5 s ends one that hangs.
+[Unit]
+Description=dvt-reaper --check, one connection
+# no instance stays loaded once it ended, also one killed at 5 s or refused
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/usr/bin/python3 -I /usr/local/sbin/dvt-reaper --check
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+RuntimeMaxSec=5

@@ -542,10 +542,11 @@ set -uo pipefail
 # this script; linux-docker/host.conf.example names each key. Absent, not root's, writable by another user, a line that
 # is not KEY=value, any key twice (read or not) or a key missing: REFUSE on stderr, exit 1, before anything else runs.
 HOST_CONF=/etc/liveapp-ci/host.conf
+HOST_OWNERS=root   # who may own HOST_CONF: only 03's preview, after this block, widens it
 host_conf() {   # host_conf SCRIPT KEY...: each named KEY's line in HOST_CONF sets that variable
   local me=$1 l k o seen=" "; shift
   o=$(stat -c '%a %U' "$HOST_CONF" 2>/dev/null) || { echo "$me: REFUSE no host config $HOST_CONF (linux-docker/README.md)" >&2; exit 1; }
-  [[ $o =~ ^[0-7][0145][0145]\ root$ ]] || { echo "$me: REFUSE $HOST_CONF must be root's and writable by root only: [$o]" >&2; exit 1; }
+  [[ $o =~ ^[0-7][0145][0145]\ $HOST_OWNERS$ ]] || { echo "$me: REFUSE $HOST_CONF must be $HOST_OWNERS's and writable by its owner only: [$o]" >&2; exit 1; }
   while IFS= read -r l || [ -n "$l" ]; do
     case $l in ''|'#'*) continue ;; esac
     [[ $l =~ ^([A-Z][A-Z0-9_]*)=([A-Za-z0-9][A-Za-z0-9._:/-]*)$ ]] || { echo "$me: REFUSE $HOST_CONF: want KEY=value, got [$l]" >&2; exit 1; }
@@ -556,7 +557,12 @@ host_conf() {   # host_conf SCRIPT KEY...: each named KEY's line in HOST_CONF se
   for k in "$@"; do [[ $seen == *" $k "* ]] || { echo "$me: REFUSE $HOST_CONF lacks $k (linux-docker/host.conf.example)" >&2; exit 1; }; done
 }
 host_conf pool-image.sh RUN_USER RS_USER REGISTRY_PORT RS_HEALTH_PORT IMAGE_NAME MAIN_SET SMALL_SET
+EXTRA_SETS=   # THE EXTRA SETS (03-runscaler.sh): each EXTRA<n>_SET line of the host config (host_conf has checked it)
+while IFS= read -r l || [ -n "$l" ]; do
+  if [[ $l =~ ^EXTRA[1-9]_SET=([A-Za-z0-9][A-Za-z0-9._:/-]*)$ ]]; then EXTRA_SETS+=" ${BASH_REMATCH[1]}"; fi
+done < "$HOST_CONF"
 MODE=${1-} VERSION= DIGEST= UN=0 WHY= VERDICT= OLDV= RSV= WANT= DONE=0 PINNED= SKIPIDLE=0 KEEPPREV=0 USHORT=0
+RSTAG='^[0-9]+\.[0-9]+\.[0-9]+(-liveapp\.[0-9]+)?$'   # a runscaler's tag (03's TAGRE): upstream's N.N.N, our fork's N.N.N-liveapp.N
 usage() { echo "usage: pool-image.sh up RUNNER_VERSION (for example 2.338.2) | back | accept | runscaler [VERSION] | runscaler-check   (a person's)"
   echo "       pool-image.sh up --unattended RUNNER_VERSION DIGEST [--now] [--keep-prev]"
   echo "                   | back --unattended --why r1|r1-connect|back [--verdict FILE] [--old-version VERSION]"
@@ -576,7 +582,7 @@ case $MODE:$# in
     done ;;
   back:1|accept:1|runscaler:1) ;;
   runscaler-check:1) ;;
-  runscaler:2) RSV=$2; [[ $RSV =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || usage ;;
+  runscaler:2) RSV=$2; [[ $RSV =~ $RSTAG ]] || usage ;;
   back:*) [ "$2" = --unattended ] || usage; UN=1; shift 2
     while [ "$#" -gt 0 ]; do   # each option once, each with its value
       case $1:$# in
@@ -603,12 +609,12 @@ PROCFS=/proc
 STATE=$HOME/.local/state/runner-updater; J=$STATE/window; WINDOWS=$STATE/windows; KEEPP=$R/config.toml.prev; CORE=$B/core
 CORECOPY=$STATE/pass/state.json   # THE CORE STATE COPY (the header): the updater's, written before its switch; up's idle pair reads it
 # What 03 runs, and what it installs from ~/build before it validates, by sha256 (the header says why).
-PINS="$S03=de341a27e410de4bd7563623afc187527d0aaec5253ccf15e5e83fd9e1716b77
-$B/bin/runner-start=7f93c453b8ec359f2b2e980371c79636b8b5c0caf31c587a9025bbd2a6941ed3
-$B/bin/pool-ready=e6559491799be657c22fe196df119b3a051622ef99020496f92d10635ef1d22f
+PINS="$S03=aa2a17a6a94854694e31e1f91b2689576587d66803e6a8488442a9c1f290adb0
+$B/bin/runner-start=64870ccf0cf0010eb5feedaab0cdb2bc08681cfdbac51996aa54faf820161987
+$B/bin/pool-ready=b0bdac8b19f4e70c130a6bb7f4cac2507b9211c7c103d6be7a70c03706e32d71
 $B/bin/validate-class=08fc9691e1d34ff941a8e0c3e965509486e8d24423609ca3fc4413e49d0bac69
 $B/config/runscaler.service=1f23a5c0f78c7fa6e7c8ddf0e9092c188666729177dce19ff1a8fe149e498565"
-SETS="${MAIN_SET} ${SMALL_SET}"
+SETS="${MAIN_SET} ${SMALL_SET}${EXTRA_SETS}"   # every set config.toml has (THE EXTRA SETS)
 IMGRE='^localhost:'"${REGISTRY_PORT}"'/'"${IMAGE_NAME}"'@sha256:[0-9a-f]{64}$'   # the image reference a config names
 ok() { echo "OK   $*"; }
 die() { echo "FAIL $*"; exit 1; }
@@ -616,9 +622,11 @@ put() {   # put SRC DEST: copy, 0600, in one rename — with a FRESH mtime: the 
   # mtime as the time it was installed (`cp -p` would keep the old one, so `back` would skip the restart)
   cp "$1" "$2.tmp" && chmod 600 "$2.tmp" && mv -f "$2.tmp" "$2" || die "could not write $2: read $R"
 }
-image_of() {   # image_of FILE: the ONE runner-image both sets name; empty (and rc 1) when the sets disagree or name none
-  local imgs; imgs=$(sed -n 's/^runner-image = "\(.*\)"$/\1/p' "$1" 2> /dev/null | sort -u)
-  [ "$(grep -c '^runner-image = ' "$1" 2> /dev/null)" = 2 ] && [ "$(printf '%s\n' "$imgs" | grep -c .)" = 1 ] \
+image_of() {   # image_of FILE: the ONE runner-image all its sets name (one line per set); empty (and rc 1) when the sets
+  # disagree or name none
+  local imgs n; imgs=$(sed -n 's/^runner-image = "\(.*\)"$/\1/p' "$1" 2> /dev/null | sort -u)
+  n=$(grep -c '^name = ' "$1" 2> /dev/null) || n=0
+  [ "$n" -ge 2 ] && [ "$(grep -c '^runner-image = ' "$1" 2> /dev/null)" = "$n" ] && [ "$(printf '%s\n' "$imgs" | grep -c .)" = 1 ] \
     && [[ $imgs =~ $IMGRE ]] && echo "$imgs"
 }
 pulls() {   # pulls IMAGE: 0 = the local registry serves this digest; 1 = it answers that it does not; 2 = no answer
@@ -638,8 +646,8 @@ stamp_read() {   # THE STEP'S STAMP, read once: STAMP_V, STAMP_SHA, STAMP_T; rc 
   STAMP_V= STAMP_SHA= STAMP_T=
   [ -f "$STAMP" ] && [ ! -L "$STAMP" ] && n=$(wc -l < "$STAMP" 2> /dev/null) && [ "$n" = 1 ] || return 1
   IFS= read -r l < "$STAMP" || return 1
-  [[ $l =~ ^([0-9]+\.[0-9]+\.[0-9]+)\ ([0-9a-f]{64})\ ([0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}:[0-9]{2})$ ]] || return 1
-  STAMP_V=${BASH_REMATCH[1]} STAMP_SHA=${BASH_REMATCH[2]} STAMP_T=${BASH_REMATCH[3]}
+  [[ $l =~ ^([0-9]+\.[0-9]+\.[0-9]+(-liveapp\.[0-9]+)?)\ ([0-9a-f]{64})\ ([0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}:[0-9]{2})$ ]] || return 1
+  STAMP_V=${BASH_REMATCH[1]} STAMP_SHA=${BASH_REMATCH[3]} STAMP_T=${BASH_REMATCH[4]}
 }
 stamp_write() {   # VERSION SHA: THE STEP'S STAMP of the process that runs now (one rename, 0600): the log time of the
   # first `Starting scale sets` record (main.go:529 at v0.22.0, :534 at v0.12.0) at or after its start's second
@@ -657,9 +665,14 @@ stamp_write() {   # VERSION SHA: THE STEP'S STAMP of the process that runs now (
     || { rm -f -- "$STAMP.tmp"; REPLY="$STAMP could not be written"; return 1; }
   REPLY=$t
 }
-ver03() {   # NAME: 03's version line NAME=N.N.N (THE RUNSCALERS), read from $S03 as data; rc 1 unless it is there once
-  local v; v=$(sed -n "s/^$1=\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)\$/\1/p" "$S03" 2> /dev/null)
-  [[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && echo "$v"
+ver03() {   # NAME: 03's version line NAME=TAG (THE RUNSCALERS: N.N.N or N.N.N-liveapp.N), read from $S03 as data; rc 1
+  # unless it is there once
+  local v; v=$(sed -n "s/^$1=\([0-9][0-9.a-z-]*\)\$/\1/p" "$S03" 2> /dev/null)
+  [[ $v =~ $RSTAG ]] && echo "$v"
+}
+rs_url() {   # rs_url TAG: its release download: our fork's (liveappbase/runscaler) for N.N.N-liveapp.N, else upstream's
+  case $1 in *-liveapp.*) echo "https://github.com/liveappbase/runscaler/releases/download/v$1/runner-linux-amd64.tar.gz" ;;
+    *) echo "https://github.com/ysya/runscaler/releases/download/v$1/runner-linux-amd64.tar.gz" ;; esac
 }
 dl_of() {   # dl_of VERSION: its download (THE RUNSCALERS, ONE DOOR): the pinned one's is Install step 4's file
   if [ "$1" = "$PINNED" ]; then echo "$B/dl/runner-linux-amd64.tar.gz"; else echo "$B/dl/runner-v$1-linux-amd64.tar.gz"; fi
@@ -671,7 +684,7 @@ kept_wb() {   # THE KEPT TARBALL (the header): the way back's download is there,
 wayback_lines() {   # the way back's two lines, as RS_USER (THE RUNSCALER STEP's NEXT; THE CHECK THE NEXT DAY's way back):
   # the kept copy first when it is there (THE KEPT TARBALL), the download only when it is not
   if kept_wb; then echo "  use the kept copy: ~/build/dl/$(basename "$(dl_of "$WAYBACK")") is v$WAYBACK's download (its sha256 checked), so no download"
-  else echo "  mkdir -p ~/build/dl && curl -fsSL -o ~/build/dl/$(basename "$(dl_of "$WAYBACK")") https://github.com/ysya/runscaler/releases/download/v$WAYBACK/runner-linux-amd64.tar.gz"; fi
+  else echo "  mkdir -p ~/build/dl && curl -fsSL -o ~/build/dl/$(basename "$(dl_of "$WAYBACK")") $(rs_url "$WAYBACK")"; fi
   echo "  pool-image.sh runscaler $WAYBACK"
 }
 running_sha() {   # THE RUNNING BINARY (the header): the sha256 of the binary runscaler's process runs; rc 1 when no
@@ -691,13 +704,23 @@ rs_name() {   # SHA: which runscaler a binary of that sha256 is (THE RUNSCALERS)
   esac
 }
 pv() { sed -n "s/^$1=\([0-9][0-9]*\)$/\1/p" "$POOL" 2> /dev/null; }   # one number from pool.env (twice = no match below)
-holds_pool() {   # holds_pool FILE: does this config carry pool.env's numbers, the ones 03 renders?
-  local c cpu mem max scpu smem
-  c=$(pv CONCURRENT); cpu=$(pv CPU); mem=$(pv MEMORY); max=$(pv MAX); scpu=$(pv SMALL_CPU); smem=$(pv SMALL_MEMORY)
-  [ "$(sed -n 's/^concurrent = //p' "$1" | paste -sd ' ' -)" = "$c" ] \
-    && [ "$(sed -n 's/^cpu = //p' "$1" | paste -sd ' ' -)" = "$cpu $scpu" ] \
-    && [ "$(sed -n 's/^memory = //p' "$1" | paste -sd ' ' -)" = "$mem $smem" ] \
-    && [ "$(sed -n 's/^max-runners = //p' "$1" | paste -sd ' ' -)" = "$max 1" ]
+holds_pool() {   # holds_pool FILE: does this config carry pool.env's numbers, the ones 03 renders, in its order: the
+  # main set, each extra set (n = 1..9: THE EXTRA SETS) and the small lane (SMALL_MAX, absent: 1); a Docker set's dind-*
+  local n v sm cpu mem max dc= dm= dp=
+  cpu=$(pv CPU); mem=$(pv MEMORY); max=$(pv MAX)
+  for n in 1 2 3 4 5 6 7 8 9; do
+    v=$(pv "EXTRA${n}_CPU"); [ -n "$v" ] || continue
+    cpu+=" $v" mem+=" $(pv "EXTRA${n}_MEMORY")" max+=" $(pv "EXTRA${n}_MAX")"
+    v=$(pv "EXTRA${n}_DIND_CPU"); [ -z "$v" ] || dc+=" $v" dm+=" $(pv "EXTRA${n}_DIND_MEMORY")" dp+=" $(pv "EXTRA${n}_DIND_PIDS")"
+  done
+  sm=$(pv SMALL_MAX); cpu+=" $(pv SMALL_CPU)" mem+=" $(pv SMALL_MEMORY)" max+=" ${sm:-1}"
+  [ "$(sed -n 's/^concurrent = //p' "$1" | paste -sd ' ' -)" = "$(pv CONCURRENT)" ] \
+    && [ "$(sed -n 's/^cpu = //p' "$1" | paste -sd ' ' -)" = "$cpu" ] \
+    && [ "$(sed -n 's/^memory = //p' "$1" | paste -sd ' ' -)" = "$mem" ] \
+    && [ "$(sed -n 's/^max-runners = //p' "$1" | paste -sd ' ' -)" = "$max" ] \
+    && [ "$(sed -n 's/^dind-cpu = //p' "$1" | paste -sd ' ' -)" = "${dc# }" ] \
+    && [ "$(sed -n 's/^dind-memory = //p' "$1" | paste -sd ' ' -)" = "${dm# }" ] \
+    && [ "$(sed -n 's/^dind-pids-limit = //p' "$1" | paste -sd ' ' -)" = "${dp# }" ]
 }
 start_of() {   # runscaler's last start, in epoch seconds (systemd's own number: no date parsing)
   local a; [ "$BASHPID" = "$$" ] || exec 8>&- 9>&-   # no shell that waits for a read holds a lock (runner-facts.sh)
@@ -783,7 +806,7 @@ again() {
     *) if [ "$RSV" = "$PINNED" ] && kept_wb; then   # THE KEPT TARBALL (the header) first, as wayback_lines
          echo "Run pool-image.sh runscaler $RSV again once that is fixed, or take the way back (as RS_USER): use the kept copy, ~/build/dl/$(basename "$(dl_of "$WAYBACK")") (v$WAYBACK's download, its sha256 checked: no download), then pool-image.sh runscaler $WAYBACK"
        elif [ "$RSV" = "$PINNED" ]; then
-         echo "Run pool-image.sh runscaler $RSV again once that is fixed, or take the way back (as RS_USER): mkdir -p ~/build/dl && curl -fsSL -o ~/build/dl/$(basename "$(dl_of "$WAYBACK")") https://github.com/ysya/runscaler/releases/download/v$WAYBACK/runner-linux-amd64.tar.gz ; then pool-image.sh runscaler $WAYBACK"
+         echo "Run pool-image.sh runscaler $RSV again once that is fixed, or take the way back (as RS_USER): mkdir -p ~/build/dl && curl -fsSL -o ~/build/dl/$(basename "$(dl_of "$WAYBACK")") $(rs_url "$WAYBACK") ; then pool-image.sh runscaler $WAYBACK"
        else
          echo "Run pool-image.sh runscaler $RSV again once that is fixed, or the way forward again: pool-image.sh runscaler (README \"runscaler: the release this one pins, and the way back\")"
        fi ;;
@@ -2310,7 +2333,7 @@ if [ "$MODE" = runscaler ]; then   # THE RUNSCALER STEP (the header)
   esac
   dl=$(dl_of "$RSV")
   got=$(sha256sum < "$dl" 2> /dev/null) || got=
-  [ "${got%% *}" = "$TGZ" ] || die "$dl is not runscaler v$RSV's download (no such file, or its sha256 ${got:0:12} is not 03's): download it as RS_USER: mkdir -p ~/build/dl && curl -fsSL -o ~/build/dl/${dl##*/} https://github.com/ysya/runscaler/releases/download/v$RSV/runner-linux-amd64.tar.gz ; nothing changed"
+  [ "${got%% *}" = "$TGZ" ] || die "$dl is not runscaler v$RSV's download (no such file, or its sha256 ${got:0:12} is not 03's): download it as RS_USER: mkdir -p ~/build/dl && curl -fsSL -o ~/build/dl/${dl##*/} $(rs_url "$RSV") ; nothing changed"
   # shellcheck source=runner-release.sh
   . "$B/setup/runner-release.sh" || die "cannot read $B/setup/runner-release.sh (is this release's linux-docker/ ~/build?): nothing changed"
   if [ "$rmkeep" = 1 ]; then

@@ -100,10 +100,11 @@ rr_tag_cmp "$TAG" "$TAG" || refuse "$RR_WHY: nothing changed"
 # this script; linux-docker/host.conf.example names each key. Absent, not root's, writable by another user, a line that
 # is not KEY=value, any key twice (read or not) or a key missing: REFUSE on stderr, exit 1, before anything else runs.
 HOST_CONF=/etc/liveapp-ci/host.conf
+HOST_OWNERS=root   # who may own HOST_CONF: only 03's preview, after this block, widens it
 host_conf() {   # host_conf SCRIPT KEY...: each named KEY's line in HOST_CONF sets that variable
   local me=$1 l k o seen=" "; shift
   o=$(stat -c '%a %U' "$HOST_CONF" 2>/dev/null) || { echo "$me: REFUSE no host config $HOST_CONF (linux-docker/README.md)" >&2; exit 1; }
-  [[ $o =~ ^[0-7][0145][0145]\ root$ ]] || { echo "$me: REFUSE $HOST_CONF must be root's and writable by root only: [$o]" >&2; exit 1; }
+  [[ $o =~ ^[0-7][0145][0145]\ $HOST_OWNERS$ ]] || { echo "$me: REFUSE $HOST_CONF must be $HOST_OWNERS's and writable by its owner only: [$o]" >&2; exit 1; }
   while IFS= read -r l || [ -n "$l" ]; do
     case $l in ''|'#'*) continue ;; esac
     [[ $l =~ ^([A-Z][A-Z0-9_]*)=([A-Za-z0-9][A-Za-z0-9._:/-]*)$ ]] || { echo "$me: REFUSE $HOST_CONF: want KEY=value, got [$l]" >&2; exit 1; }
@@ -166,11 +167,16 @@ for p in "$HOME"/.release-dl.???????? "$HOME"/.release-unpack.????????; do
 done
 
 pin() { sed -n "s/^$2=\\($3\\)\$/\\1/p" "$1"; }   # pin FILE NAME PATTERN: a pin of a release's 03-runscaler.sh, as data
-pins() {   # pins FILE: the release's runscaler pins from its 03-runscaler.sh FILE; as RS_USER rc 1 when one is not there
-  PINNED=$(pin "$1" PINNED '[0-9.]*') TGZ_SHA=$(pin "$1" TGZ_SHA '[0-9a-f]\{64\}') BIN_SHA=$(pin "$1" BIN_SHA '[0-9a-f]\{64\}')
-  WAYBACK=$(pin "$1" WAYBACK '[0-9.]*') WAYBACK_TGZ_SHA=$(pin "$1" WAYBACK_TGZ_SHA '[0-9a-f]\{64\}')
-  [ "$ROLE" != rs ] \
-    || [[ $PINNED =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $WAYBACK =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && -n $TGZ_SHA && -n $WAYBACK_TGZ_SHA ]]
+pins() {   # pins FILE: the release's runscaler pins from its 03-runscaler.sh FILE; as RS_USER rc 1 when one is not there,
+  # or a version is not a tag (N.N.N, upstream's; N.N.N-liveapp.N, our fork's: 03's TAGRE)
+  local t='^[0-9]+\.[0-9]+\.[0-9]+(-liveapp\.[0-9]+)?$'
+  PINNED=$(pin "$1" PINNED '[0-9.a-z-]*') TGZ_SHA=$(pin "$1" TGZ_SHA '[0-9a-f]\{64\}') BIN_SHA=$(pin "$1" BIN_SHA '[0-9a-f]\{64\}')
+  WAYBACK=$(pin "$1" WAYBACK '[0-9.a-z-]*') WAYBACK_TGZ_SHA=$(pin "$1" WAYBACK_TGZ_SHA '[0-9a-f]\{64\}')
+  [ "$ROLE" != rs ] || [[ $PINNED =~ $t && $WAYBACK =~ $t && -n $TGZ_SHA && -n $WAYBACK_TGZ_SHA ]]
+}
+rs_url() {   # rs_url TAG: its release download: our fork's (liveappbase/runscaler) for N.N.N-liveapp.N, else upstream's
+  case $1 in *-liveapp.*) echo "https://github.com/liveappbase/runscaler/releases/download/v$1/runner-linux-amd64.tar.gz" ;;
+    *) echo "https://github.com/ysya/runscaler/releases/download/v$1/runner-linux-amd64.tar.gz" ;; esac
 }
 step9() {   # step9 WHAT FILE...: one NEXT line for the FILEs of 03-runscaler.sh's INSTALLS (none: no line)
   local what=$1
@@ -259,7 +265,7 @@ if [ -e "$B/.release" ] || [ -L "$B/.release" ]; then
   esac
 fi
 if [ -n "$ALREADY" ]; then         # ALREADY INSTALLED (the header): no staging, no switch; AFTER THE SWITCH all the same
-  pins "$B/setup/03-runscaler.sh" || refuse "its 03-runscaler.sh in ~/build holds no PINNED, TGZ_SHA, WAYBACK and WAYBACK_TGZ_SHA lines: nothing changed"
+  pins "$B/setup/03-runscaler.sh" || refuse "its 03-runscaler.sh in ~/build holds no PINNED, TGZ_SHA, WAYBACK and WAYBACK_TGZ_SHA lines of the form this release reads (fill the pins at A5): nothing changed"
   finish
 fi
 if [ "$ROLE" = rs ] && [ "${RUN_USER}" != "${RS_USER}" ]; then
@@ -283,7 +289,7 @@ STAGE=$(mktemp -d "$HOME/build.new.XXXXXXXX") || refuse "cannot make a staging f
     && printf 'tag %s\nsha256 %s\n' "$TAG" "$SHA" > "$STAGE/.release"; } \
   || refuse "cannot copy the release's tree into ${STAGE/#$HOME/\~}: nothing changed"
 pins "$STAGE/setup/03-runscaler.sh" \
-  || refuse "its 03-runscaler.sh holds no PINNED, TGZ_SHA, WAYBACK and WAYBACK_TGZ_SHA lines: nothing changed"
+  || refuse "its 03-runscaler.sh holds no PINNED, TGZ_SHA, WAYBACK and WAYBACK_TGZ_SHA lines of the form this release reads (fill the pins at A5): nothing changed"
 if [ "$ROLE" = rs ]; then
   mkdir -p -- "$STAGE/dl" || refuse "cannot make the staging's dl/: nothing changed"
   k=
@@ -302,7 +308,7 @@ if [ "$ROLE" = rs ]; then
   fi
   p=$STAGE/dl/runner-linux-amd64.tar.gz
   { curl -q -fsSL --proto =https --proto-redir =https --tlsv1.2 --max-redirs 5 --max-time 900 -o "$p" \
-      "https://github.com/ysya/runscaler/releases/download/v$PINNED/runner-linux-amd64.tar.gz" < /dev/null \
+      "$(rs_url "$PINNED")" < /dev/null \
       && [ "$(sha256sum < "$p" | cut -d ' ' -f 1)" = "$TGZ_SHA" ]; } \
     || refuse "the download of runscaler v$PINNED failed, or its sha256 is not 03-runscaler.sh's TGZ_SHA: nothing changed"
   say "OK   runscaler v$PINNED downloaded, its sha256 03-runscaler.sh's TGZ_SHA (~/build/dl/runner-linux-amd64.tar.gz)"

@@ -11,6 +11,7 @@
 #   MODE render DIGEST STAGED   real's sets, for an image switch of the updater (below); it installs nothing
 #   MODE stage VERSION RULE     real's sets and config.toml's image with runscaler VERSION, from `pool-image.sh
 #                               runscaler` (THE STAGE, below)
+#   MODE preview HOST_CONF POOL_ENV OUT   the render of a host config and pool.env not yet installed (THE PREVIEW)
 # (The one-off modes `probe` and `c1` of the first install are cut, with the five host-config keys only they read.)
 # THE IMAGE: DIGEST (sha256:<64 hex>) is an image of the local registry. With none, the image the installed config.toml
 # RUNS NOW (image_of, pool-image.sh's own function), so a `03 real` after a change of pool.env's numbers, or after a
@@ -32,6 +33,9 @@
 # release knows, in ONE block (below): PINNED (v0.22.0: TGZ_SHA, its release tarball's sha256,
 # ~/build/dl/runner-linux-amd64.tar.gz of Install step 4; BIN_SHA, its `runner`'s) and WAY-BACK (v0.12.0, the release
 # before: WAYBACK_TGZ_SHA, WAYBACK_BIN_SHA). pool-image.sh reads BIN_SHA and WAYBACK_BIN_SHA from this file as data.
+# A version is a tag (TAGRE): upstream's N.N.N (ysya/runscaler) or our fork's N.N.N-liveapp.N (liveappbase/runscaler,
+# the D81 docker plan's A5, which moves today's pin to WAY-BACK). THE RUNSCALERS' FORM: a version that is not a tag, a
+# sha256 that is not 64 hex (a pin A5 has not filled) or an ADVERTISING word that is not one: every mode refuses.
 # ONE DOOR (the H2 plan's M-1, R-8): ~/bin/runner is written only by a rename of ~/bin/runner.new, which holds a
 # VERSION's `runner` from its download (dl_of: Install step 4's file for the pinned one, the way back's own name), the
 # tarball by its TGZ_SHA, the `runner` in it by its BIN_SHA and again once it is ~/bin/runner.new (a cut leaves no
@@ -96,13 +100,44 @@
 # (runner-start, runscaler's validate) can keep the updater lock.
 # NUMBERS: ~/.config/runner/pool.env (0600; CONCURRENT CPU MEMORY MAX SMALL_CPU SMALL_MEMORY, whole numbers), written
 # once the pool's size is measured. real and render REFUSE without it. An env var of the same name that disagrees with
-# what is used is refused: change the record, not the call.
+# what is used is refused: change the record, not the call. SMALL_MAX (optional, absent: 1) is the small lane's
+# max-runners.
+# THE EXTRA SETS (the D81 docker plan, A1): EXTRA<n>_SET and EXTRA<n>_LABEL in the host config (n = 1..9), and
+# EXTRA<n>_MAX, EXTRA<n>_CPU, EXTRA<n>_MEMORY in pool.env: a set beyond MAIN_SET and SMALL_SET, with its own cpu and
+# memory, rendered between the main set and the small lane (which stays the last set). All its keys or none; a set name
+# once. With none, the render is byte for byte the two sets'. CONCURRENT is its own key: never above the sum of every
+# set's max-runners, and below it only when the runscaler the render is for (the stage's VERSION, else ~/bin/runner,
+# else the pinned one) is in ADVERTISING (THE RUNSCALERS): one that tells GitHub only the slots a set can get now.
+# THE DOCKER SET (A2): an extra set the host config marks EXTRA<n>_DOCKER=yes (that value only) gives each job a daemon
+# of its own: its [scaleset.docker], and no other table, gets daemon-mode "dind", dind-image (EXTRA<n>_DIND_DIGEST, a
+# digest), dind-cpu, dind-memory and dind-pids-limit (pool.env's EXTRA<n>_DIND_CPU, _DIND_MEMORY, _DIND_PIDS, each
+# needed) and dind-no-new-privileges true; with EXTRA<n>_DIND_CAPS=CAP:CAP... also dind-capabilities and
+# dind-seccomp-profile; with EXTRA<n>_DIND_CAPS=privileged neither (a privileged daemon).
+# THE SECCOMP PROFILE: 02-d1.sh's PROFILE, as RS_USER's own copy in ~/build/config (the fork runs as RS_USER and opens
+# it; RUN_USER's ~/.config/docker copy is not RS_USER's to read). Before it renders, 03 refuses when that file is not a
+# regular file of RS_USER's, writable by RS_USER only and readable, or its sha256 is not 02-d1.sh's PROFILE_SHA (data).
+# THE SLOTS (A2): the host config's DVITEST=on|off renders [slots]: the broker socket, dvitest, the off file in
+# RS_USER's ~/.config/runner, lease-max-min 90, and the largest slot of any set (a Docker set's: its runner and its
+# daemon). No DVITEST line: no [slots]. A Docker set or DVITEST needs a runscaler in ADVERTISING (the release with both).
+# THE PREVIEW (the D81 docker plan, C2): `preview HOST_CONF POOL_ENV OUT` renders real's sets from HOST_CONF and
+# POOL_ENV (each root's or the caller's, writable by its owner only; HOST_CONF's RS_USER is the caller) into OUT, a .toml
+# file outside ~/.config/runner (its folder compared RESOLVED, at the arguments and again at the write: R/./, R/../runner/,
+# a symlinked folder into R and a folder below R are all R's), for the runscaler this release pins (BIN_SHA): budget-check reads it before the root
+# change installs the host config. It installs nothing, runs no validate and no control, asks D1 nothing and needs no
+# token, and writes OUT only when the render is whole. The window, the installed files and ~/bin/runner are not read.
+# NUMBERS are pool.env's own: no N_* variable 03 inherits is read as one.
 # THE ARGUMENTS, and the cleanup, come before the host config (and so before `set -e`): a usage error changes nothing,
 # and from here on nothing is staged unless this run stages it: at any exit but a render's PASS or API-ONLY, STAGED (one
 # from before too) is removed, also when the host config refuses.
 R=$HOME/.config/runner
-usage() { echo "usage: 03-runscaler.sh real [DIGEST [--image-only]] | render DIGEST STAGED | stage VERSION content|bytes (DIGEST: sha256:<64 hex>; STAGED: a .toml file in $R, not config.toml or config.MODE.toml; VERSION: N.N.N)"; exit 2; }
-MODE=${1-} DIGEST= STAGED= ONLY= NEWBIN= VERSION= RULE=
+TAGRE='^[0-9]+\.[0-9]+\.[0-9]+(-liveapp\.[0-9]+)?$'   # a runscaler's tag (THE RUNSCALERS): upstream's, or our fork's
+outside_r() {   # outside_r OUT: OUT with its folder RESOLVED (realpath: no ., .. or symlink left), when that folder is
+  # neither $R nor below it (THE PREVIEW); rc 1 otherwise, or when the folder is not there
+  local d r; d=$(realpath -e -- "${1%/*}" 2> /dev/null) && [ -d "$d" ] && r=$(realpath -m -- "$R") || return 1
+  [[ $d != "$r" && $d != "$r"/* ]] && echo "$d/${1##*/}"
+}
+usage() { echo "usage: 03-runscaler.sh real [DIGEST [--image-only]] | render DIGEST STAGED | stage VERSION content|bytes | preview HOST_CONF POOL_ENV OUT (DIGEST: sha256:<64 hex>; STAGED: a .toml file in $R, not config.toml or config.MODE.toml; VERSION: N.N.N or N.N.N-liveapp.N; OUT: a .toml file outside $R)"; exit 2; }
+MODE=${1-} DIGEST= STAGED= ONLY= NEWBIN= VERSION= RULE= PHOST= PPOOL= POUT=
 PUBS=()   # THE PUBLISH (the header): the DEST.new files any exit removes
 case $MODE:$# in
   real:1) ;;
@@ -111,7 +146,10 @@ case $MODE:$# in
   render:3) DIGEST=$2 STAGED=$3
     case ${STAGED##*/} in config.toml|config.probe.toml|config.real.toml|config.c1.toml) usage ;; esac
     [[ ${STAGED%/*} == "$R" && ${STAGED##*/} =~ ^[A-Za-z0-9][A-Za-z0-9._-]*\.toml$ ]] || usage ;;
-  stage:3) VERSION=$2 RULE=$3; [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $RULE =~ ^(content|bytes)$ ]] || usage ;;
+  stage:3) VERSION=$2 RULE=$3; [[ $VERSION =~ $TAGRE && $RULE =~ ^(content|bytes)$ ]] || usage ;;
+  preview:4) PHOST=$2 PPOOL=$3 POUT=$4   # THE PREVIEW (the header)
+    [[ $PHOST == /* && $PPOOL == /* && $POUT == /* && ${POUT##*/} =~ ^[A-Za-z0-9][A-Za-z0-9._-]*\.toml$ ]] || usage
+    POUT=$(outside_r "$POUT") || usage ;;
   *) usage ;;
 esac
 [ -z "$DIGEST" ] || [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]] || usage
@@ -123,10 +161,11 @@ set -euo pipefail
 # this script; linux-docker/host.conf.example names each key. Absent, not root's, writable by another user, a line that
 # is not KEY=value, any key twice (read or not) or a key missing: REFUSE on stderr, exit 1, before anything else runs.
 HOST_CONF=/etc/liveapp-ci/host.conf
+HOST_OWNERS=root   # who may own HOST_CONF: only 03's preview, after this block, widens it
 host_conf() {   # host_conf SCRIPT KEY...: each named KEY's line in HOST_CONF sets that variable
   local me=$1 l k o seen=" "; shift
   o=$(stat -c '%a %U' "$HOST_CONF" 2>/dev/null) || { echo "$me: REFUSE no host config $HOST_CONF (linux-docker/README.md)" >&2; exit 1; }
-  [[ $o =~ ^[0-7][0145][0145]\ root$ ]] || { echo "$me: REFUSE $HOST_CONF must be root's and writable by root only: [$o]" >&2; exit 1; }
+  [[ $o =~ ^[0-7][0145][0145]\ $HOST_OWNERS$ ]] || { echo "$me: REFUSE $HOST_CONF must be $HOST_OWNERS's and writable by its owner only: [$o]" >&2; exit 1; }
   while IFS= read -r l || [ -n "$l" ]; do
     case $l in ''|'#'*) continue ;; esac
     [[ $l =~ ^([A-Z][A-Z0-9_]*)=([A-Za-z0-9][A-Za-z0-9._:/-]*)$ ]] || { echo "$me: REFUSE $HOST_CONF: want KEY=value, got [$l]" >&2; exit 1; }
@@ -136,9 +175,23 @@ host_conf() {   # host_conf SCRIPT KEY...: each named KEY's line in HOST_CONF se
   done < "$HOST_CONF"
   for k in "$@"; do [[ $seen == *" $k "* ]] || { echo "$me: REFUSE $HOST_CONF lacks $k (linux-docker/host.conf.example)" >&2; exit 1; }; done
 }
+if [ "$MODE" = preview ]; then HOST_CONF=$PHOST HOST_OWNERS="(root|$(id -un))"; fi   # THE PREVIEW (the header)
 host_conf 03-runscaler.sh RUN_USER RS_USER REGISTRY_PORT RS_HEALTH_PORT IMAGE_NAME ORG_URL TOKEN_ENV TOKEN_FILE GROUP MAIN_SET MAIN_LABEL SMALL_SET SMALL_LABEL
+[ "$MODE" != preview ] || [ "$RS_USER" = "$(id -un)" ] || { echo "03-runscaler.sh: REFUSE $HOST_CONF names RS_USER=$RS_USER, and this is $(id -un): preview renders the caller's own config" >&2; exit 1; }
+host_opt() {   # host_opt KEY...: each named KEY that HOST_CONF has sets that variable (host_conf has checked the file)
+  local l
+  while IFS= read -r l || [ -n "$l" ]; do
+    if [[ $l =~ ^([A-Z][A-Z0-9_]*)=([A-Za-z0-9][A-Za-z0-9._:/-]*)$ ]] && [[ " $* " == *" ${BASH_REMATCH[1]} "* ]]; then
+      printf -v "${BASH_REMATCH[1]}" %s "${BASH_REMATCH[2]}"
+    fi
+  done < "$HOST_CONF"
+}
+OPT=DVITEST; for n in 1 2 3 4 5 6 7 8 9; do OPT+=" EXTRA${n}_SET EXTRA${n}_LABEL EXTRA${n}_DOCKER EXTRA${n}_DIND_DIGEST EXTRA${n}_DIND_CAPS"; done
+for k in $OPT; do printf -v "$k" %s ''; done
+# shellcheck disable=SC2086
+host_opt $OPT
 cd ~
-B=$HOME/build; POOL=$R/pool.env
+B=$HOME/build; POOL=$R/pool.env; [ "$MODE" != preview ] || POOL=$PPOOL
 D1=unix:///home/${RUN_USER}/run/docker.sock
 LOGF=/home/${RS_USER}/.config/runner/runner.log   # RUNSCALER'S LOG (the header): what the render's log-file names
 # THE RUNSCALERS (the header): PINNED, then WAY-BACK
@@ -148,6 +201,9 @@ BIN_SHA=4ae4b0f34d9736e8ae0f68afbb8a4f83e3350b1804ec63bb37490e3ed0c9082e
 WAYBACK=0.12.0
 WAYBACK_TGZ_SHA=76a8130fd553cfff5437fe70dd6ec1badd723469ea13e1679958d0200b67794c
 WAYBACK_BIN_SHA=4b8b45ae91430bd20391837955d0e44a90127ae8383710930596c302b2ffae74
+# ADVERTISING: the runscalers (their `runner`'s sha256) that tell GitHub only the slots a set can get now, so the sets'
+# max-runners may add up to more than `concurrent` (THE EXTRA SETS, the header). None of the two above does.
+ADVERTISING=""
 RB=$HOME/bin/runner   # ONE DOOR (the header)
 dl_of() {   # dl_of VERSION: its download (THE RUNSCALERS, ONE DOOR): the pinned one's is Install step 4's file
   if [ "$1" = "$PINNED" ]; then echo "$B/dl/runner-linux-amd64.tar.gz"; else echo "$B/dl/runner-v$1-linux-amd64.tar.gz"; fi
@@ -172,10 +228,17 @@ publishes() {   # THE PUBLISH (the header): from here on every exit removes the 
 say() { printf '\n== %s\n' "$*"; }
 ok() { echo "OK   $*"; }
 die() { echo "FAIL $*"; exit 1; }
+# THE RUNSCALERS' FORM (the header): a pin A5 has not filled refuses every mode, before anything changes
+for k in PINNED WAYBACK; do [[ ${!k} =~ $TAGRE ]] || die "03's $k=[${!k}] is not a runscaler tag N.N.N or N.N.N-liveapp.N: fill the pin at A5 (the D81 docker plan): nothing changed"; done
+for k in TGZ_SHA BIN_SHA WAYBACK_TGZ_SHA WAYBACK_BIN_SHA; do [[ ${!k} =~ ^[0-9a-f]{64}$ ]] || die "03's $k=[${!k}] is not a sha256 (64 hex): fill the pin at A5 (the release's tarball and its runner): nothing changed"; done
+[[ $ADVERTISING =~ ^([0-9a-f]{64}( [0-9a-f]{64})*)?$ ]] || die "03's ADVERTISING=\"$ADVERTISING\" is not sha256s (64 hex) apart by one space: fill the pin at A5: nothing changed"
+[ "$PINNED" != "$WAYBACK" ] || die "03's PINNED and WAYBACK are both $PINNED: fill the pin at A5 (WAYBACK is the pin before): nothing changed"
 sha() { [ "$(sha256sum "$1" | cut -d' ' -f1)" = "$2" ] || die "sha256 $1"; }
-image_of() {   # image_of FILE: the ONE runner-image both sets name; empty (and rc 1) when the sets disagree or name none
-  local imgs; imgs=$(sed -n 's/^runner-image = "\(.*\)"$/\1/p' "$1" 2> /dev/null | sort -u)
-  [ "$(grep -c '^runner-image = ' "$1" 2> /dev/null)" = 2 ] && [ "$(printf '%s\n' "$imgs" | grep -c .)" = 1 ] \
+image_of() {   # image_of FILE: the ONE runner-image all its sets name (one line per set); empty (and rc 1) when the sets
+  # disagree or name none
+  local imgs n; imgs=$(sed -n 's/^runner-image = "\(.*\)"$/\1/p' "$1" 2> /dev/null | sort -u)
+  n=$(grep -c '^name = ' "$1" 2> /dev/null) || n=0
+  [ "$n" -ge 2 ] && [ "$(grep -c '^runner-image = ' "$1" 2> /dev/null)" = "$n" ] && [ "$(printf '%s\n' "$imgs" | grep -c .)" = 1 ] \
     && [[ $imgs =~ $IMGRE ]] && echo "$imgs"
 }
 rejected() {   # rejected DIGEST: 0 = REJECTED lists it; 1 = it does not (no file, or an empty one). Any other content
@@ -208,7 +271,7 @@ read_pins() {   # the PINS block of pool-image.sh, as data: one "PATH HEX" line 
   printf '%s' "$out"
 }
 WINDOW=$HOME/.local/state/runner-updater/window   # WHILE A WINDOW IS THERE (the header)
-if [ -e "$WINDOW" ] || [ -L "$WINDOW" ]; then
+if [ "$MODE" != preview ] && { [ -e "$WINDOW" ] || [ -L "$WINDOW" ]; }; then
   # shellcheck source=runner-release.sh
   . "$B/setup/runner-release.sh" || { kept=1; die "cannot read $B/setup/runner-release.sh (~/build: this release's linux-docker/); nothing changed"; }
   if [ "$MODE" != render ] || ! rr_held; then
@@ -221,25 +284,78 @@ say "the numbers"
 [ -e "$POOL" ] || die "no $POOL: the pool's numbers are not recorded, so '$MODE' is not rendered (README Install step 6 writes them)"
 [ "$(stat -c '%a %U' "$POOL")" = "600 $(id -un)" ] || die "$POOL is not 0600 and owned by $(id -un)"
 seen=" "
+for v in "${!N_@}"; do unset "$v"; done   # NUMBERS are pool.env's own (the header): none inherited
 while IFS= read -r line || [ -n "$line" ]; do
   case $line in ''|'#'*) continue ;; esac
-  [[ $line =~ ^(CONCURRENT|CPU|MEMORY|MAX|SMALL_CPU|SMALL_MEMORY)=([1-9][0-9]*)$ ]] || die "$POOL: want KEY=whole number for $KEYS, got [$line]"
+  [[ $line =~ ^(CONCURRENT|CPU|MEMORY|MAX|SMALL_CPU|SMALL_MEMORY|SMALL_MAX|EXTRA[1-9]_(MAX|CPU|MEMORY|DIND_CPU|DIND_MEMORY|DIND_PIDS))=([1-9][0-9]*)$ ]] || die "$POOL: want KEY=whole number for $KEYS (and SMALL_MAX, EXTRA<n>_MAX, _CPU, _MEMORY), got [$line]"
   k=${BASH_REMATCH[1]}; [[ $seen != *" $k "* ]] || die "$POOL names $k twice"
-  printf -v "N_$k" %s "${BASH_REMATCH[2]}"; seen="$seen$k "
+  printf -v "N_$k" %s "${BASH_REMATCH[3]}"; seen="$seen$k "
 done < "$POOL"
 for k in $KEYS; do [[ $seen == *" $k "* ]] || die "$POOL lacks $k"; done
+N_SMALL_MAX=${N_SMALL_MAX:-1}
 src="$POOL (B4's record)"
 for k in $KEYS; do
   n=N_$k; e=${!k:-}; [ -z "$e" ] || [ "$e" = "${!n}" ] || die "env $k=$e disagrees with $src ($k=${!n}): change the record, not the call"
 done
-# THE SMALL LANE: short jobs get a set of their own,
-# SMALL_SET, so a finisher never waits behind a long job. `concurrent` is process-wide, so it is MAX (the big set)
-# + 1 (the small set's one runner): then the small lane always has its slot, and the big set never takes it.
-[ "$N_CONCURRENT" = "$((N_MAX + 1))" ] || die "$src: CONCURRENT=$N_CONCURRENT must be MAX + 1 = $((N_MAX + 1)) (one slot for the small lane)"
+# THE EXTRA SETS (the header): EXTRA<n>_SET and _LABEL in the host config, _MAX, _CPU and _MEMORY in pool.env, all or
+# none; a set name once.
+EXTRAS=(); SUM=$((N_MAX + N_SMALL_MAX)); names=" ${MAIN_SET} ${SMALL_SET} "
+SLOT_CPU=$N_CPU SLOT_MEM=$N_MEMORY   # THE SLOTS (the header): the largest slot of any set
+[ "$N_SMALL_CPU" -le "$SLOT_CPU" ] || SLOT_CPU=$N_SMALL_CPU; [ "$N_SMALL_MEMORY" -le "$SLOT_MEM" ] || SLOT_MEM=$N_SMALL_MEMORY
+DOCKERS=0 PROFILED=0
+for n in 1 2 3 4 5 6 7 8 9; do
+  s=EXTRA${n}_SET l=EXTRA${n}_LABEL dk=EXTRA${n}_DOCKER dg=EXTRA${n}_DIND_DIGEST dc=EXTRA${n}_DIND_CAPS
+  have=; for k in MAX CPU MEMORY DIND_CPU DIND_MEMORY DIND_PIDS; do v=N_EXTRA${n}_$k; [ -z "${!v:-}" ] || have+=" EXTRA${n}_$k"; done
+  for k in "$dk" "$dg" "$dc"; do [ -z "${!k}" ] || have+=" $k"; done
+  if [ -z "${!s}" ] && [ -z "${!l}" ] && [ -z "$have" ]; then continue; fi
+  [ -n "${!s}" ] || die "EXTRA${n}: there is${have}, and the host config ($HOST_CONF) has no EXTRA${n}_SET"
+  [ -n "${!l}" ] || die "EXTRA${n}: the host config ($HOST_CONF) has EXTRA${n}_SET and no EXTRA${n}_LABEL"
+  # THE DOCKER SET (the header): EXTRA<n>_DOCKER=yes, nothing else
+  case ${!dk} in
+    yes) [[ ${!dg} =~ ^sha256:[0-9a-f]{64}$ ]] || die "EXTRA${n}: a Docker set needs EXTRA${n}_DIND_DIGEST=sha256:<64 hex> in the host config (the daemon image by digest: a tag floats), got [${!dg}]"
+         if [ "${!dc}" = privileged ]; then :
+         elif [[ ${!dc} =~ ^[A-Z][A-Z0-9_]*(:[A-Z][A-Z0-9_]*)*$ ]] && [ "$(tr ':' '\n' <<< "${!dc}" | sort | uniq -d)" = "" ]; then PROFILED=1
+         else die "EXTRA${n}: a Docker set needs EXTRA${n}_DIND_CAPS in the host config: the daemon's capabilities (CAP:CAP..., each once) or privileged, got [${!dc}]"; fi
+         for k in DIND_CPU DIND_MEMORY DIND_PIDS; do v=N_EXTRA${n}_$k; [ -n "${!v:-}" ] || die "EXTRA${n} (${!s}): a Docker set needs EXTRA${n}_$k in $src (0 would be unlimited)"; done
+         DOCKERS=$((DOCKERS + 1)) ;;
+    '') for k in DIND_CPU DIND_MEMORY DIND_PIDS; do v=N_EXTRA${n}_$k; [ -z "${!v:-}" ] || die "$src: EXTRA${n}_$k is for a Docker set, and EXTRA${n} is not one"; done
+        for k in "$dg" "$dc"; do [ -z "${!k}" ] || die "the host config's $k is for a Docker set, and EXTRA${n} is not one (EXTRA${n}_DOCKER=yes marks one)"; done ;;
+    *) die "the host config's EXTRA${n}_DOCKER=${!dk}: only EXTRA${n}_DOCKER=yes marks a Docker set" ;;
+  esac
+  for k in MAX CPU MEMORY; do v=N_EXTRA${n}_$k; [ -n "${!v:-}" ] || die "EXTRA${n} (${!s}): $src lacks EXTRA${n}_$k"; done
+  [[ $names != *" ${!s} "* ]] || die "EXTRA${n}: the set name ${!s} is named twice"
+  names+="${!s} "; EXTRAS+=("$n"); v=N_EXTRA${n}_MAX; SUM=$((SUM + ${!v}))
+  c=N_EXTRA${n}_CPU g=N_EXTRA${n}_MEMORY dc=N_EXTRA${n}_DIND_CPU dg=N_EXTRA${n}_DIND_MEMORY
+  c=$(( ${!c} + ${!dc:-0} )) g=$(( ${!g} + ${!dg:-0} ))   # a Docker set's slot: its runner and its daemon
+  [ "$c" -le "$SLOT_CPU" ] || SLOT_CPU=$c; [ "$g" -le "$SLOT_MEM" ] || SLOT_MEM=$g
+done
+case $DVITEST in ''|on|off) ;; *) die "the host config's DVITEST=$DVITEST: want on or off (or no DVITEST line: no slots)" ;; esac
+[ -z "$DVITEST" ] || ok "slots: dvitest $DVITEST, the largest slot $SLOT_CPU cpus and $SLOT_MEM MiB"
+PROFILE=   # THE SECCOMP PROFILE (the header): 02-d1.sh's PROFILE and PROFILE_SHA, read as data; RS_USER's own copy
+if [ "$PROFILED" = 1 ]; then
+  PROFILE=$(sed -n 's/^PROFILE=\(seccomp-[A-Za-z0-9.-]*\.json\)$/\1/p' "$B/setup/02-d1.sh" 2> /dev/null)
+  [ "$(grep -c . <<< "$PROFILE")" = 1 ] || die "$B/setup/02-d1.sh names no one PROFILE=seccomp-*.json line: the Docker set's seccomp profile cannot be named"
+  psha=$(sed -n 's/^PROFILE_SHA=\([0-9a-f]\{64\}\)$/\1/p' "$B/setup/02-d1.sh" 2> /dev/null)
+  [ "$(grep -c . <<< "$psha")" = 1 ] || die "$B/setup/02-d1.sh names no one PROFILE_SHA=<64 hex> line: the Docker set's seccomp profile cannot be checked"
+  PROFILE=/home/${RS_USER}/build/config/$PROFILE
+  { [ -f "$PROFILE" ] && ! [ -L "$PROFILE" ] && [ -r "$PROFILE" ] && [[ $(stat -c '%U %a' "$PROFILE") =~ ^${RS_USER}\ [0-7][0145][0145]$ ]]; } \
+    || die "the Docker set's seccomp profile $PROFILE is not a regular file of ${RS_USER}'s, writable by ${RS_USER} only, that ${RS_USER} can read (the fork opens it as ${RS_USER}; ~/build is this release's linux-docker/); nothing changed"
+  [ "$(sha256sum < "$PROFILE" | cut -d' ' -f1)" = "$psha" ] || die "the seccomp profile $PROFILE: its sha256 is not 02-d1.sh's PROFILE_SHA ($psha): ~/build is not this release's linux-docker/; nothing changed"
+  ok "the Docker set's seccomp profile $PROFILE (sha256 = 02-d1.sh's PROFILE_SHA)"
+fi
+# CONCURRENT is its own key (process-wide): at most the sum of the sets' max-runners; below it only with an ADVERTISING
+# runscaler (checked once the runscaler is known, below).
+[ "$N_CONCURRENT" -le "$SUM" ] || die "$src: CONCURRENT=$N_CONCURRENT is above the sum of the sets' max-runners ($SUM)"
 ok "concurrent=$N_CONCURRENT cpu=$N_CPU memory=$N_MEMORY max-runners=$N_MAX small-lane cpu=$N_SMALL_CPU memory=$N_SMALL_MEMORY from $src"
+for n in "${EXTRAS[@]}"; do v=EXTRA${n}_SET; m=N_EXTRA${n}_MAX c=N_EXTRA${n}_CPU g=N_EXTRA${n}_MEMORY dk=EXTRA${n}_DOCKER dc=EXTRA${n}_DIND_CAPS
+  w=; [ "${!dk}" != yes ] || w=", a Docker set (its daemon: ${!dc/#privileged/privileged, no capability list})"
+  ok "extra set ${!v}: max-runners=${!m} cpu=${!c} memory=${!g}$w"; done
+[ "$N_SMALL_MAX" = 1 ] || ok "small-lane max-runners=$N_SMALL_MAX"
 
 say "(d) ${RS_USER} reaches D1 through the shared socket; the image"
-v=$(docker -H "$D1" version --format '{{.Server.Version}}' 2>&1) && ok "D1 answers ${RS_USER}: Docker $v" || die "D1 refuses ${RS_USER}: $v"
+if [ "$MODE" != preview ]; then   # THE PREVIEW asks D1 nothing
+  v=$(docker -H "$D1" version --format '{{.Server.Version}}' 2>&1) && ok "D1 answers ${RS_USER}: Docker $v" || die "D1 refuses ${RS_USER}: $v"
+fi
 if [ -n "$DIGEST" ]; then
   IMAGE=localhost:${REGISTRY_PORT}/${IMAGE_NAME}@$DIGEST; from="the argument"
 elif [ -e "$R/config.toml" ] || [ -L "$R/config.toml" ]; then
@@ -261,7 +377,9 @@ if rejected "${IMAGE#*@}"; then die "the image $IMAGE is rejected (listed in $RE
 ok "not a rejected image"
 
 say "runscaler: ~/bin/runner (ONE DOOR: 03 installs one on a fresh host, and in THE STAGE)"
-if [ "$MODE" = stage ]; then   # THE STAGE (the header)
+if [ "$MODE" = preview ]; then   # THE PREVIEW (the header)
+  ok "preview: the render is for runscaler v$PINNED, the one this release pins; $RB is not read"
+elif [ "$MODE" = stage ]; then   # THE STAGE (the header)
   case $VERSION in
     "$PINNED") BIN=$BIN_SHA TGZ=$TGZ_SHA ;;
     "$WAYBACK") BIN=$WAYBACK_BIN_SHA TGZ=$WAYBACK_TGZ_SHA ;;
@@ -292,6 +410,15 @@ else
   ok "no $RB: a fresh host, so this run installs runscaler v$PINNED"
 fi
 
+runs=$BIN_SHA   # the runscaler this render is for (THE EXTRA SETS, the header)
+if [ "$MODE" = stage ]; then runs=$BIN; elif [ "$MODE" != preview ] && { [ -e "$RB" ] || [ -L "$RB" ]; }; then runs=${got%% *}; fi
+if [ "$DOCKERS" != 0 ] || [ -n "$DVITEST" ]; then   # THE DOCKER SET and THE SLOTS (the header): the fork's keys
+  [[ " $ADVERTISING " == *" $runs "* ]] || die "a Docker set or DVITEST needs a runscaler in 03's ADVERTISING list (the release with daemon-mode dind's privileges and the slot pool), and this render is for sha256 ${runs:0:12}; nothing changed"
+fi
+if [ "$N_CONCURRENT" -lt "$SUM" ]; then   # THE EXTRA SETS (the header): below the sum only with an ADVERTISING runscaler
+  [[ " $ADVERTISING " == *" $runs "* ]] || die "$src: CONCURRENT=$N_CONCURRENT is below the sum of the sets' max-runners ($SUM), and the runscaler this render is for (sha256 ${runs:0:12}) tells GitHub its max-runners whatever is free: jobs would wait here while another home is free; nothing changed"
+  ok "concurrent=$N_CONCURRENT is below the sum of max-runners ($SUM): the runscaler (sha256 ${runs:0:12}) advertises only the free slots"
+fi
 if [ "$MODE" = render ]; then
   say "render installs nothing: the installed files must be the ones this release pins (pool-image.sh's PINS), runscaler one of the two it knows"
   pins=$(read_pins) || die "$PIMG: no PINS block of \$S03=HEX and \$B/PATH=HEX lines, so the pins cannot be read; nothing staged"
@@ -348,6 +475,7 @@ installs() {   # real's (before its render) and THE STAGE's (after its compare):
 
 umask 077
 NEW=$R/config.real.new.toml; [ "$MODE" != render ] || NEW=$STAGED   # THE STAGE renders real's sets
+[ "$MODE" != preview ] || NEW=$tmp/preview.toml   # THE PREVIEW: into OUT once whole
 say "render ${NEW##*/}"
 header() { cat <<T
 # runscaler v${PINNED} config, MODE real, rendered by 03-runscaler.sh. 0600.
@@ -370,6 +498,16 @@ cpu = $N_CPU
 memory = $N_MEMORY
 pids-limit = 8192
 T
+[ -z "$DVITEST" ] || cat <<T
+
+[slots]
+socket = "/run/ci-slots/broker.sock"
+dvitest = "$DVITEST"
+off-file = "/home/${RS_USER}/.config/runner/dvitest-off"
+lease-max-min = 90
+slot-cpus = $HS_CPU
+slot-memory-mib = $HS_MEM
+T
 }
 set_() { cat <<T
 
@@ -383,21 +521,51 @@ max-runners = $4
 runner-image = "$IMAGE"
 T
 }
-small() { set_ ${SMALL_SET} ${GROUP} '["self-hosted", "'"${SMALL_LABEL}"'"]' 1; cat <<T
+small() { set_ ${SMALL_SET} ${GROUP} '["self-hosted", "'"${SMALL_LABEL}"'"]' "$N_SMALL_MAX"; cat <<T
 
 [scaleset.docker]
 cpu = $N_SMALL_CPU
 memory = $N_SMALL_MEMORY
 T
 }
-render() {   # $1 = yes: with the small lane (the real render); no: without it (the controls' base, below)
+extra() {   # extra N: THE EXTRA SETS (the header), its own cpu and memory
+  local s=EXTRA${1}_SET l=EXTRA${1}_LABEL m=N_EXTRA${1}_MAX c=N_EXTRA${1}_CPU g=N_EXTRA${1}_MEMORY
+  set_ "${!s}" ${GROUP} '["self-hosted", "'"${!l}"'"]' "${!m}"; cat <<T
+
+[scaleset.docker]
+cpu = ${!c}
+memory = ${!g}
+T
+  local dk=EXTRA${1}_DOCKER dg=EXTRA${1}_DIND_DIGEST dc=EXTRA${1}_DIND_CAPS
+  local cc=N_EXTRA${1}_DIND_CPU cm=N_EXTRA${1}_DIND_MEMORY cp=N_EXTRA${1}_DIND_PIDS
+  [ "${!dk}" = yes ] || return 0
+  printf 'daemon-mode = "dind"\ndind-image = "docker@%s"\ndind-cpu = %s\ndind-memory = %s\ndind-pids-limit = %s\n' \
+    "${!dg}" "${!cc}" "${!cm}" "${!cp}"
+  if [ "${!dc}" != privileged ]; then
+    printf 'dind-capabilities = [%s]\ndind-seccomp-profile = "%s"\n' "$(tr ':' '\n' <<< "${!dc}" | sed 's/.*/"&"/' | paste -sd, - | sed 's/,/, /g')" "$PROFILE"
+  fi
+  printf 'dind-no-new-privileges = true\n'
+}
+render() {   # $1 = yes: the extra sets and the small lane, LAST (the real render); no: the main set alone (the controls'
+  # base, below), whose [slots] then names the main set's slot: runner-start wants the largest slot of the sets there
+  local n HS_CPU=$SLOT_CPU HS_MEM=$SLOT_MEM
+  [ "$1" = yes ] || HS_CPU=$N_CPU HS_MEM=$N_MEMORY
   header
-  set_ ${MAIN_SET} ${GROUP} '["self-hosted", "'"${MAIN_LABEL}"'"]' "$N_MAX"; [ "$1" = no ] || small
+  set_ ${MAIN_SET} ${GROUP} '["self-hosted", "'"${MAIN_LABEL}"'"]' "$N_MAX"; [ "$1" = no ] && return
+  for n in "${EXTRAS[@]}"; do extra "$n"; done
+  small
 }
 render yes > "$NEW"
 first=$(grep -m1 -E '^name = ' "$NEW" | cut -d'"' -f2)
 sets_of() { grep -E '^name = ' "$1" 2>/dev/null | cut -d'"' -f2 | sort | paste -sd' ' -; }
 ok "rendered $NEW (sets: $(sets_of "$NEW"))"
+if [ "$MODE" = preview ]; then   # THE PREVIEW (the header)
+  o=$(outside_r "$POUT") || die "$POUT's folder is now $R or below it (a folder swapped for a symlink): nothing written"
+  cp -f -- "$NEW" "$o.new.$$" && mv -f -- "$o.new.$$" "$o" || { rm -f -- "$o.new.$$"; die "cannot write $o"; }
+  POUT=$o
+  echo; echo "03 PREVIEW: $POUT is the render of $HOST_CONF and $POOL for runscaler v$PINNED, sha256 $(sha256sum < "$POUT" | cut -c1-64). Nothing was installed."
+  exit 0
+fi
 if [ "$MODE" = stage ]; then   # THE STAGE's compare (the header), before anything is installed
   say "the render against config.toml ($RULE), before anything is installed"
   if [ "$RULE" = bytes ]; then
@@ -459,8 +627,9 @@ add '\n[scaleset.docker]\ncache-volumes = ["a:/b"]\n'; refuses "docker.cache-vol
 cp "$NEW" "$tmp/c.toml.new"; out=$(RUNNER_START_CONFIG=$tmp/c.toml.new "$HOME/bin/runner-start" validate ${VSEL:+"$VSEL"} 2>&1 || true)
 case $out in *"must end in .toml"*) ok "refused: a config name that does not end in .toml" ;; *) die "runner-start did not refuse a .toml.new name: $out" ;; esac
 # the small lane's OWN [scaleset.docker]: the real render ends inside it, so a line appended lands there
-{ cat "$NEW"; printf 'dind = true\n'; } > "$t2"; refuses "scaleset[1] '${SMALL_SET}': docker.dind resolves to True"
-{ cat "$NEW"; printf 'shared-volume = "/s"\n'; } > "$t2"; refuses "scaleset[1].docker.shared-volume is not one the render writes"
+LAST=$(( ${#EXTRAS[@]} + 1 ))   # the small lane's index
+{ cat "$NEW"; printf 'dind = true\n'; } > "$t2"; refuses "scaleset[$LAST] '${SMALL_SET}': docker.dind resolves to True"
+{ cat "$NEW"; printf 'shared-volume = "/s"\n'; } > "$t2"; refuses "scaleset[$LAST].docker.shared-volume is not one the render writes"
 fi   # ---- end of real's set check and controls
 
 if [ ! -s "$R/${TOKEN_FILE}" ]; then

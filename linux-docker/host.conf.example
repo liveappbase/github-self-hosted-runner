@@ -42,3 +42,20 @@ MAIN_SET=linux-ci-main
 MAIN_LABEL=linux-ci
 SMALL_SET=linux-ci-small
 SMALL_LABEL=linux-ci-small
+# OPTIONAL (03-runscaler.sh, THE EXTRA SETS): more sets, n = 1..9, each with its label; pool.env then holds its
+# EXTRA<n>_MAX, EXTRA<n>_CPU and EXTRA<n>_MEMORY. Without them a host has the two sets above.
+#EXTRA1_SET=linux-ci-pool
+#EXTRA1_LABEL=linux-ci-pool
+# OPTIONAL (03-runscaler.sh, THE DOCKER SET): EXTRA<n>_DOCKER=yes gives that extra set's jobs a daemon of their own;
+# it needs EXTRA<n>_DIND_DIGEST (the daemon image's digest) and EXTRA<n>_DIND_CAPS (CAP:CAP... or privileged), and
+# pool.env's EXTRA<n>_DIND_CPU, EXTRA<n>_DIND_MEMORY and EXTRA<n>_DIND_PIDS.
+#EXTRA1_DOCKER=yes
+#EXTRA1_DIND_DIGEST=sha256:<64 hex>
+#EXTRA1_DIND_CAPS=SYS_ADMIN:NET_ADMIN
+# OPTIONAL (03-runscaler.sh, THE SLOTS): on or off renders runscaler's [slots] (the dvitest share); no line: none.
+#DVITEST=off
+# OPTIONAL (bin/budget-check, setup/d81-root): the MiB kept for the host beyond every slot (budget-check: concurrent x
+# the largest slot + this <= MemTotal), and the user dvitest runs as (d81-root makes it: 0700 home, linger off, its
+# slice capped). Never RUN_USER, RS_USER or root.
+#HOST_RESERVE_MIB=16384
+#DVTEST_USER=dvtest

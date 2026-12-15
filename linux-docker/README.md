@@ -286,6 +286,8 @@ ssh -o ServerAliveInterval=60 <RS_USER>@<host> 'bash -s -- runscaler 0.12.0' < l
 ```
 The way forward again is the step with no version (Install step 4's download stays in `~/build/dl`).
 
+A version is a release tag: upstream's `N.N.N` ([ysya/runscaler](https://github.com/ysya/runscaler)) or our copy's `N.N.N-liveapp.N` ([liveappbase/runscaler](https://github.com/liveappbase/runscaler)); the download of a `-liveapp.N` tag comes from our copy's release (Install step 4, and the step's own lines). A release that pins our copy (the D81 docker plan's A5) moves the pin before to the way back. While a pin in 03-runscaler.sh is not filled (a version that is not a tag, a sha256 that is not 64 hex), 03-runscaler.sh refuses every mode and says `fill the pin at A5`.
+
 v0.22.0 logs a WARN at each start, `Service definition predates this runner's template …`, with a `fix=… runner service install … --force` line (v0.12.0 named `fix=… migrate --user`): that is expected. Never run its `fix=` (it regenerates the unit, and this host's unit is the one 03-runscaler.sh installs), and never `runner update`.
 
 The updater after the step: the step changes no runner image, so a pass, ON or OFF, finds no candidate it made and rolls nothing back (a pass that is ON switches to a due runner release only at an idle moment, as at any time: "The updater's switch and rollback", below). A pass that runs while the step's restart drains, or one that started before the step and reads runscaler while it restarts, holds `STOP POOL DOWN` (no runscaler runs then, or another one started during its check), and the next pass clears it once runscaler runs.

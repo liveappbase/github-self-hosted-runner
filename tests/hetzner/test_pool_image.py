@@ -60,6 +60,59 @@ class Rig:
 
 
 @needs_container
+class UpHoldsEverySet(unittest.TestCase):
+    """up's check that pool.env holds the numbers config.toml runs (holds_pool) compares every set's, in the order 03
+    renders them: cpu, memory and max-runners of the main set, each extra set and the small lane (SMALL_MAX among
+    them), and a Docker set's dind-cpu, dind-memory and dind-pids-limit. An unchanged pool of three sets goes up; one
+    number changed in pool.env is refused before anything changes."""
+    DOCKER = ('EXTRA1_SET=linux-ci-docker\nEXTRA1_LABEL=linux-ci-docker\nEXTRA1_DOCKER=yes\nEXTRA1_DIND_DIGEST=sha256:%s\n'
+              'EXTRA1_DIND_CAPS=SYS_ADMIN:NET_ADMIN\n' % ('e' * 64))
+    NUMS = dict(CONCURRENT=6, SMALL_MAX=2, EXTRA1_MAX=1, EXTRA1_CPU=2, EXTRA1_MEMORY=2048, EXTRA1_DIND_CPU=6,
+                EXTRA1_DIND_MEMORY=10240, EXTRA1_DIND_PIDS=16384)
+
+    def rig(self):
+        from tests.hetzner.test_extra_sets import advertising, host
+        g = Rig.__new__(Rig)
+        g.test = self
+        g.p = p = Pool(self)
+        p.docker['versions'] = {ref(OLD): OLDV + '\n', ref(NEW): '[RUNNER 2026-11-03 INFO] a log line\n%s\n' % V}
+        p.curl['served'] = [OLD, NEW]
+        host(p, self.DOCKER)
+        with open(os.path.join(p.build, 'setup', '03-runscaler.sh')) as f:
+            advertising(p, re.search(r'^BIN_SHA=([0-9a-f]{64})$', f.read(), re.M).group(1))
+        p.pool_env(**self.NUMS)
+        three = lambda **o: {'scale_sets': [dict({'name': n, 'ready': True, 'idle': 0, 'busy': 0, 'metrics': {}}, **o)
+                                            for n in ('linux-ci-main', 'linux-ci-docker', 'linux-ci-small')]}
+        p.curl.update(healthz=three(), busy=three(busy=1))
+        p.production(OLD, sets=3)
+        p.image_ref(REF)
+        g.keep = p.rpath('config.toml.pre-image')
+        return g
+
+    def test_control_an_unchanged_pool_of_three_sets_goes_up(self):
+        g = self.rig()
+        g.p.record(V, NEW)
+        r = g.up()
+        self.assertEqual(r.returncode, 0, r.stdout[-3000:] + r.stderr)
+        self.assertEqual(g.p.images(), [ref(NEW)] * 3)
+
+    def test_one_number_changed_in_pool_env_is_refused(self):
+        for key in ('EXTRA1_CPU', 'EXTRA1_MEMORY', 'EXTRA1_MAX', 'EXTRA1_DIND_CPU', 'EXTRA1_DIND_MEMORY', 'EXTRA1_DIND_PIDS',
+                    'SMALL_MAX', 'CPU'):
+            with self.subTest(key):
+                g = self.rig()
+                g.p.record(V, NEW)
+                n = dict(self.NUMS)
+                n[key] = n.get(key, 4) + 1
+                g.p.pool_env(**n)
+                r = g.up()
+                self.assertEqual(r.returncode, 1, r.stdout[-3000:] + r.stderr)
+                self.assertIn('pool.env does not hold the numbers config.toml runs', r.stdout)
+                self.assertFalse(os.path.lexists(g.keep))
+                self.assertEqual(g.p.images(), [ref(OLD)] * 3)
+
+
+@needs_container
 class UpReadsTheRecord(unittest.TestCase):
     def test_up_puts_the_record_s_digest_into_the_pool(self):
         g = Rig(self)

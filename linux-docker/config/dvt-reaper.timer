@@ -1,0 +1,15 @@
+# systemd SYSTEM unit (root): the D81 root change (setup/d81-root, its root-change.sh) installs it as
+# /etc/systemd/system/dvt-reaper.timer and enables it. It starts dvt-reaper.service, one pass of the dvitest cgroup
+# reaper (sbin/dvt-reaper), every minute, on the monotonic clock: no wall-clock step moves or doubles a pass, and no
+# second pass starts while one runs.
+[Unit]
+Description=dvt-reaper pass every minute (kills hung or unclaimed dvitest cgroups)
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+AccuracySec=5s
+Unit=dvt-reaper.service
+
+[Install]
+WantedBy=timers.target

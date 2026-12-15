@@ -1,0 +1,41 @@
+# runscaler v@PINNED@ config, MODE real, rendered by 03-runscaler.sh. 0600.
+# Numbers from /home/root/.config/runner/pool.env (B4's record).
+log-level = "info"
+# log-file: the runner.log the updater reads; runner-start refuses any other.
+log-file = "/home/root/.config/runner/runner.log"
+concurrent = 4
+health-address = "127.0.0.1"
+health-port = 27080
+drain-timeout = "70m"
+provider = "docker"
+# disable-update: the default (true), as on the Mac. Rebuild the image within 30 days of each runner release (§9 R4).
+
+[docker]
+socket = "/home/root/run/docker.sock"
+dind = false
+network = "runners"
+cpu = 4
+memory = 4096
+pids-limit = 8192
+
+[[scaleset]]
+url = "https://github.com/your-org"
+name = "linux-ci-main"
+token = "env:RUNNER_TOKEN_OWNER"
+runner-group = "linux-ci"
+labels = ["self-hosted", "linux-ci"]
+max-runners = 3
+runner-image = "localhost:27500/linux-runner@sha256:1010101010101010101010101010101010101010101010101010101010101010"
+
+[[scaleset]]
+url = "https://github.com/your-org"
+name = "linux-ci-small"
+token = "env:RUNNER_TOKEN_OWNER"
+runner-group = "linux-ci"
+labels = ["self-hosted", "linux-ci-small"]
+max-runners = 1
+runner-image = "localhost:27500/linux-runner@sha256:1010101010101010101010101010101010101010101010101010101010101010"
+
+[scaleset.docker]
+cpu = 2
+memory = 2048

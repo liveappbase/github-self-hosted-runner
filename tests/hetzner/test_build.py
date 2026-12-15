@@ -679,6 +679,7 @@ class OtherUsersFiles(unittest.TestCase):
     def test_every_line_that_names_run_user_s_home_reads_its_file_through_rr_read(self):
         """A line is a command's whole text: a line that ends in a backslash goes on in the next (its number: the
         first)."""
+        used = {m for _, l in self.census_lines() for m, _ in NO_FILE_READ if m in l}
         bad, seen = [], 0
         for d, _, names in sorted(os.walk(os.path.join(REPO, 'linux-docker'))):
             for n in sorted(names):
@@ -701,6 +702,18 @@ class OtherUsersFiles(unittest.TestCase):
                         bad.append('%s:%d' % (os.path.relpath(p, REPO), i))
         self.assertGreater(seen, 5, 'the census found almost nothing: its pattern is broken')
         self.assertEqual(bad, [], 'these lines name a path in RUN_USER\'s home and read it without rr_read')
+        self.assertEqual(sorted(set(m for m, _ in NO_FILE_READ) - used), [],
+                         'an exemption no line uses: it would pass a new line that reads RUN_USER\'s file')
+
+    def census_lines(self):
+        """each (path, line) of linux-docker/ that names RUN_USER's home, not a comment"""
+        for d, _, names in sorted(os.walk(os.path.join(REPO, 'linux-docker'))):
+            for n in sorted(names):
+                with open(os.path.join(d, n), encoding='utf-8', errors='replace') as f:
+                    text = f.read().replace('\\\n', '')
+                for l in text.splitlines():
+                    if RUN_HOME.search(l) and not l.lstrip().startswith('#'):
+                        yield os.path.join(d, n), l
 
     def test_the_release_record_reader_opens_its_file_only_through_rr_read(self):
         """W4: rr_release_record (RUN_USER's ~/build/.release, as RS_USER's install line and status read it) reads its

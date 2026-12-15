@@ -1,0 +1,10 @@
+# systemd SYSTEM unit (root): installed as /etc/systemd/system/dvt-reaper.service by the D81 root change; dvt-reaper.timer
+# starts it. ROOT: dvitest's test code runs as dvtest, so a reaper as dvtest could be stopped or lied to by it. The
+# bound: a pass reads a few small files per dvt-* cgroup; 30 s ends one that hangs, and the next minute's pass runs.
+[Unit]
+Description=dvt-reaper pass: kill hung or unclaimed dvitest cgroups (sbin/dvt-reaper)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/sbin/dvt-reaper
+TimeoutStartSec=30s
