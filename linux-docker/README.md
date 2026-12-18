@@ -24,6 +24,7 @@ Status: these scripts run one host (Ubuntu 26.04, x86_64, Docker 29.9.0). They m
 | `setup/install-release.run-line` | — | The template of a release's install line, `linux-install-line.txt` (the release build renders it with the release's tarball URL, its sha256, its version and its tag): one bash line that downloads the tarball, checks its sha256, unpacks it and runs its `install-release.sh` ("A release of this repository, by its install line", below). |
 | `setup/install-release.sh` | RS_USER, RUN_USER | Run only by a release's install line: Install step 3 for the user it runs as, and as RS_USER Install step 4 and step 3's end, each checked first ("A release of this repository, by its install line", below). |
 | `bin/runner-updater` | RS_USER, RUN_USER | The runner-image updater, one program for both users. As RS_USER: `status`, `on`, `off`, `pass`, which ends a window a cut left, measures, asks the decision core, rolls the pool back on R1's verdict, accepts a candidate on KEEP's verdict, and switches the pool to a due runner release at an idle moment, and a person's commands: `back hz-docker` (a rollback), `retry hz-docker` (clears the STOPs whose next step it is), `rebuild hz-docker` (a switch to RUN_USER's new build of the version config.toml names) and `switch-now hz-docker` (a switch that does not wait for idle). As RUN_USER: `status`, `on`, `off`, `pass`, which builds the image of the latest runner release that is old enough, and `build VERSION` ("The updater: status, on, off, pass, build" below). Install step 10 links it into `~/bin` of both users; Install step 11 starts its timer. |
+| `setup/d81-root` | RS_USER | Renders a host's one root change and its undo, each with the operator's line (it shows the checked script and runs it only on `yes`), and checks the result after `03-runscaler.sh real` (`--check`). Two changes: the D81's approved cutover (its Docker set, dvitest, its slots), and `--dvitest-only`, which turns dvitest on and changes nothing else ("dvitest on a host with no Docker set", below). It writes only its output files and starts no program. |
 | `bin/runner-start` | RS_USER | The unit's start command: checks the config, D1, the registry and the token files, then starts runscaler. |
 | `bin/validate-class` | RS_USER | The class of one `runner-start validate` result (PASS, API-ONLY, NON-API or UNKNOWN): the same rule as the Mac's `bin/validate-class`. |
 | `bin/pool-ready` | RS_USER | Is runscaler serving exactly the named sets, each ready? |
@@ -291,6 +292,24 @@ A version is a release tag: upstream's `N.N.N` ([ysya/runscaler](https://github.
 v0.23.0-liveapp.3 logs a WARN at each start, `Service definition predates this runner's template …`, with a `fix=… runner service install … --force` line (v0.12.0 named `fix=… migrate --user`): that is expected. Never run its `fix=` (it regenerates the unit, and this host's unit is the one 03-runscaler.sh installs), and never `runner update`.
 
 The updater after the step: the step changes no runner image, so a pass, ON or OFF, finds no candidate it made and rolls nothing back (a pass that is ON switches to a due runner release only at an idle moment, as at any time: "The updater's switch and rollback", below). A pass that runs while the step's restart drains, or one that started before the step and reads runscaler while it restarts, holds `STOP POOL DOWN` (no runscaler runs then, or another one started during its check), and the next pass clears it once runscaler runs.
+
+## dvitest on a host with no Docker set
+
+`d81-root --dvitest-only` turns dvitest on and changes nothing else. It names no set or label, so it works on a host whose lanes this repository does not name. It needs the runscaler this release pins (the step above): only it has the slot pool that dvitest claims from.
+
+The rule: the new host config is today's, byte for byte, with exactly three lines added after its last line, in this order: `DVITEST=on`, `HOST_RESERVE_MIB=<MiB kept for the host, at least 1024, no leading 0>` and `DVTEST_USER=<a user of its own>`. Today's host config has none of them and no extra set. The config that `03-runscaler.sh preview` renders from it must be the host config's (budget-check's agree) and fit the host: concurrent x the largest cpu <= nproc, and concurrent x the largest memory + HOST_RESERVE_MIB <= MemTotal. Anything else: refused, nothing written.
+
+The steps, as RS_USER unless named (each only when the one before passed):
+
+1. Write the new host config and render the config: `bash ~/build/setup/03-runscaler.sh preview NEWHOST ~/.config/runner/pool.env OUT.toml` (OUT.toml outside `~/.config/runner`).
+2. `python3 -I ~/build/setup/d81-root --dvitest-only NEWHOST OUT.toml OUT_DIR`: `root-change.sh`, `root-undo.sh` and the operator's line for each. Keep OUT_DIR and the printed lines (the undo's line carries its sha256): after the change the render refuses (the host config has DVITEST), so this `root-undo.sh` is the only way back.
+3. `python3 -I ~/build/bin/budget-check OUT.toml NEWHOST`: GREEN.
+4. `systemctl --user disable --now runscaler` (the drain lets busy jobs finish).
+5. Operator, on this host only: the line the render printed for `root-change.sh`. Type `yes` only when the script it shows makes the change above: the host config, the dvtest user (home 0700, linger off) and its slice, `/run/ci-slots`, the canaries, and the cgroup reaper.
+6. `bash ~/build/setup/03-runscaler.sh real`, then `python3 -I ~/build/setup/d81-root --check --dvitest-only ~/.config/runner/config.toml`. GREEN, or stop and do not start runscaler. The check also reads back what root installed: dvtest's slice drop-in and the reaper's slot must be the installed config's.
+7. `systemctl --user enable --now runscaler`; then `budget-check --live`.
+
+No AppArmor profile of our own: Ubuntu 26.04's `bwrap-userns-restrict` profile lets dvitest's bubblewrap make its user namespace (as on the D81). The way back, in this order: as RS_USER `systemctl --user disable --now runscaler`; the operator runs the line the render printed for `root-undo.sh` (it takes the host config of before or after the change, and no other); then as RS_USER `bash ~/build/setup/03-runscaler.sh real` (a config with no dvitest slots: runner-start refuses dvitest slots without DVITEST) and `systemctl --user enable --now runscaler`. The dvtest user, its slice and the reaper stay.
 
 ## The updater's switch and rollback
 

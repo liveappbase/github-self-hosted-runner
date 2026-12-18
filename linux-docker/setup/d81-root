@@ -1,5 +1,6 @@
 # d81-root: RS_USER's; run as python3 -I ~/build/setup/d81-root (no #! line: tools/release-check, syntax)
-"""d81-root NEW_HOST_CONF CONFIG OUT_DIR [--apparmor PROFILE] | --check CONFIG — the D81 docker plan's C1: RS_USER
+"""d81-root [--dvitest-only] NEW_HOST_CONF CONFIG OUT_DIR [--apparmor PROFILE] | --check [--dvitest-only] CONFIG —
+the D81 docker plan's C1: RS_USER
 renders the one root change of the D81, its go-live and its undo, OUT_DIR/root-change.sh, OUT_DIR/root-live.sh and
 OUT_DIR/root-undo.sh, and prints their sha256s and, for each, THE OPERATOR'S LINE (operator_line): it refuses a script that is not a regular file (a symlink
 or a FIFO) or is over 1 MiB; RS_USER reads it (runuser: root never opens a path RS_USER names), bounded (1 MiB + 1
@@ -44,7 +45,15 @@ root-undo.sh: from the host config before the change, after it (C4) or after the
 config back byte for byte; /run/ci-slots: its files removed AS RS_USER (root never walks a
 folder another user owns), then root removes the empty folder only when it is a folder and not a symlink; the canaries
 removed AS their users, the marker and the profile by root. A step that fails is reported and the later steps still
-run (no set -e); the exit is 1 when any failed. dvtest, its slice and the reaper stay (PLAN 5, the way back)."""
+run (no set -e); the exit is 1 when any failed. dvtest, its slice and the reaper stay (PLAN 5, the way back).
+--dvitest-only (a host whose lanes this public tree may not name: it names no set or label): THE DVITEST-ONLY CHANGE
+(dvitest_only, dv_host): NEW_HOST_CONF is today's bytes (a newline added when the last line has none) and exactly
+DVITEST=on, HOST_RESERVE_MIB=<at least RESERVE_MIN, no leading 0>, DVTEST_USER=<name>, in that order, and no extra
+set; CONFIG agrees (budget-check) and fits (budget-check's fit: cpu and memory with that reserve; a MemTotal that cannot
+be read is RED). It renders root-change.sh and root-undo.sh only (no go-live): the same steps, the undo from the host
+config of before or after the change and no other. --check --dvitest-only: /etc's host config by dv_host, the installed
+CONFIG agrees and fits, and what root installed is that CONFIG's slot (dv_installed: dvtest's slice drop-in and the
+reaper's config; review r1, Opus P2-1)."""
 import hashlib
 import importlib.machinery
 import importlib.util
@@ -242,6 +251,92 @@ def go_live(new_bytes, new):
     return out, want
 
 
+DV_KEYS = ('DVITEST', 'HOST_RESERVE_MIB', 'DVTEST_USER')     # the three lines the dvitest-only change adds
+RESERVE_MIN = 1024      # the least HOST_RESERVE_MIB it takes (a 0 or a typo would let the budget pass on no reserve)
+
+
+def dv_host(keys):
+    """THE DVITEST-ONLY CHANGE, the host config after it ({KEY: value}) -> what is not it: DVITEST=on, a whole-number
+    HOST_RESERVE_MIB of at least RESERVE_MIN, a DVTEST_USER, and no extra set (no Docker set)"""
+    bad = [] if keys.get('DVITEST') == 'on' else [f'DVITEST={keys.get("DVITEST", "")}, want on']
+    r = keys.get('HOST_RESERVE_MIB', '')
+    if not (re.fullmatch(r'[1-9][0-9]{0,8}', r) and int(r) >= RESERVE_MIN):     # no leading 0: bash reads 010 as 8
+        bad.append(f'HOST_RESERVE_MIB=[{r}], want a whole number of at least {RESERVE_MIN} (the MiB kept for the host)')
+    if not keys.get('DVTEST_USER'):
+        bad.append('no DVTEST_USER')
+    extra = sorted(k for k in keys if k.startswith('EXTRA'))
+    if extra:
+        bad.append(f'{" ".join(extra)}: the dvitest-only change has no extra set')
+    return bad
+
+
+def dvitest_only(old_bytes, old, new_bytes, new):
+    """THE DVITEST-ONLY CHANGE (it names no set or label: a host whose lanes this public tree may not name): NEW_BYTES are OLD_BYTES (a newline added when the last line has
+    none) and exactly DVITEST=on, HOST_RESERVE_MIB=<n>, DVTEST_USER=<name>, in that order; nothing else differs ->
+    what is not it"""
+    bad = []      # a DV_KEYS line already in OLD is in NEW twice (parse_host refuses it); an extra set: dv_host(NEW)
+    base = old_bytes if old_bytes.endswith(b'\n') or not old_bytes else old_bytes + b'\n'
+    want = base + (f'DVITEST=on\nHOST_RESERVE_MIB={new.get("HOST_RESERVE_MIB", "")}\n'
+                   f'DVTEST_USER={new.get("DVTEST_USER", "")}\n').encode()
+    if new_bytes != want:
+        bad.append('the new host config is not today\'s, byte for byte, with exactly DVITEST=on, HOST_RESERVE_MIB=<n> '
+                   'and DVTEST_USER=<name> added after its last line, in that order')
+    return bad + dv_host(new)
+
+
+def mem_total(bc, c):
+    """MemTotal in MiB (budget-check's reader), or None"""
+    return bc.mem_total_mib(c)
+
+
+def dv_fit(bc, chk, s, reserve):
+    """budget-check's fit() on this host: a MemTotal that cannot be read is RED (the budget cannot be checked)"""
+    total = mem_total(bc, chk)
+    if total is None:
+        chk.that(False, '', 'MemTotal cannot be read: the memory budget cannot be checked')
+    bc.fit(chk, s, nproc(), total, reserve)
+
+
+REAPER_CONF = '/etc/dvt-reaper.conf'
+STOP, REAL_AGAIN, START = ('systemctl --user disable --now runscaler', 'bash ~/build/setup/03-runscaler.sh real',
+                           'systemctl --user enable --now runscaler')
+
+
+def dropin(bc, uid):
+    """dvtest's slice drop-in path (budget-check's DROPIN: one construction)"""
+    return bc.DROPIN % uid
+
+
+def dv_installed(bc, chk, keys, s):
+    """--check --dvitest-only (review r1, Opus P2-1): what root installed is the installed config's slot: dvtest's slice
+    drop-in is slice_text of it, and the reaper's config names DVTEST_USER and its SLOT_CPUS and SLOT_MEMORY_MIB (the
+    render took them from the config it was given; a config installed later with another slot would leave dvitest a
+    slice and a reaper limit the broker does not count)"""
+    con, _, cpu, mem = s
+    u = keys.get('DVTEST_USER', '')
+    uid = uid_of(u) if u else None
+    if uid is None:
+        chk.that(False, '', f'no user [{u}]: the root change has not run')
+        return
+    want = bc.slice_text(con, mem, nproc())
+    try:
+        with open(dropin(bc, uid)) as f:
+            got = f.read()
+    except OSError as e:
+        got = f'unreadable ({e.strerror})'
+    chk.that(got == want, f'dvtest slice drop-in: the installed config\'s ({con} x {mem} MiB)',
+             f'dvtest slice drop-in {dropin(bc, uid)} is [{got.strip()}], want [{want.strip()}] (the installed config\'s)')
+    try:
+        with open(REAPER_CONF) as f:
+            conf = dict(line.split('=', 1) for line in f.read().splitlines() if '=' in line)
+    except OSError as e:
+        conf = {'error': e.strerror}
+    want = {'DVTEST_USER': u, 'SLOT_CPUS': str(cpu), 'SLOT_MEMORY_MIB': str(mem)}
+    got = {k: conf.get(k) for k in want}
+    chk.that(got == want, f'{REAPER_CONF}: the installed config\'s slot ({cpu} cpus, {mem} MiB)',
+             f'{REAPER_CONF} has {got}, want {want} (the installed config\'s slot)')
+
+
 def includes(data):
     """-> why an AppArmor profile is refused, one item per finding, each naming its line: an include, anywhere on a
     line outside a comment, that reaches outside /etc/apparmor.d (apparmor_parser follows it at load time: an <...> path
@@ -280,10 +375,7 @@ set -%s pipefail
 # %s, rendered by d81-root as %s (linux-docker/setup/d81-root: what each step does and why). Run it only with the
 # line d81-root printed: it runs a root copy of this file, and only when that copy's sha256 is the one shown.
 [ "$(id -u)" = 0 ] || { echo "REFUSE run as root (the line d81-root printed): nothing changed" >&2; exit 1; }
-OLD=%s
-NEW=%s
-LIVE=%s
-hc() { sha256sum < /etc/liveapp-ci/host.conf | cut -d' ' -f1; }
+%shc() { sha256sum < /etc/liveapp-ci/host.conf | cut -d' ' -f1; }
 '''
 # the unpack folder's files are named one by one in F (no glob over a variable): the trap removes exactly those
 UNPACK = '''W=$(mktemp -d /run/d81-root.XXXXXX) || { echo "REFUSE no folder for the embedded files: nothing changed" >&2; exit 1; }
@@ -303,9 +395,14 @@ put() {   # put DEST MODE NAME: $W/NAME (checked) copied beside DEST, root's, th
 '''
 
 
+def shas(c):
+    """HEAD's host config sha256 lines: OLD, NEW and, with a go-live, LIVE"""
+    return f'OLD={c["old_sha"]}\nNEW={c["new_sha"]}\n' + (f'LIVE={c["live_sha"]}\n' if c['live'] is not None else '')
+
+
 def change_text(c):
     u, rs = c['dvtest'], c['rs']
-    s = HEAD % ('euo', 'root-change.sh: the D81 docker change (PLAN C1)', rs, c['old_sha'], c['new_sha'], c['live_sha'])
+    s = HEAD % ('euo', f'root-change.sh: {c["titles"][0]}', rs, shas(c))
     s += ('case $(hc) in "$OLD"|"$NEW") ;; *) echo "REFUSE /etc/liveapp-ci/host.conf is not the one this change was '
           'rendered from (sha256 $OLD): nothing changed" >&2; exit 1 ;; esac\n')
     s += '# (0) every embedded file, checked before anything changes\n' + UNPACK
@@ -359,7 +456,7 @@ def change_text(c):
 
 def live_text(c):
     s = HEAD % ('euo', 'root-live.sh: the D81 docker go-live (step D4), the Docker set\'s name and label', c['rs'],
-                c['old_sha'], c['new_sha'], c['live_sha'])
+                shas(c))
     s += ('case $(hc) in "$NEW"|"$LIVE") ;; *) echo "REFUSE /etc/liveapp-ci/host.conf is not the one C4 installed '
           '(sha256 $NEW): nothing changed" >&2; exit 1 ;; esac\n')
     s += UNPACK + unpack('HOST_CONF', c['live'])
@@ -370,10 +467,13 @@ def live_text(c):
 
 def undo_text(c):
     rs = c['rs']
-    s = HEAD % ('uo', 'root-undo.sh: the way back of the D81 docker change (PLAN 5)', rs, c['old_sha'], c['new_sha'],
-                c['live_sha'])
-    s += ('case $(hc) in "$OLD"|"$NEW"|"$LIVE") ;; *) echo "REFUSE /etc/liveapp-ci/host.conf is not the one before '
-          'the change, after it, or after the go-live: nothing changed" >&2; exit 1 ;; esac\n')
+    s = HEAD % ('uo', f'root-undo.sh: {c["titles"][1]}', rs, shas(c))
+    if c['live'] is not None:
+        s += ('case $(hc) in "$OLD"|"$NEW"|"$LIVE") ;; *) echo "REFUSE /etc/liveapp-ci/host.conf is not the one before '
+              'the change, after it, or after the go-live: nothing changed" >&2; exit 1 ;; esac\n')
+    else:
+        s += ('case $(hc) in "$OLD"|"$NEW") ;; *) echo "REFUSE /etc/liveapp-ci/host.conf is not the one before the '
+              'change or after it: nothing changed" >&2; exit 1 ;; esac\n')
     s += UNPACK + unpack('HOST_CONF', c['old'])
     s += ('# each step runs; one that fails is named, and the exit is 1\n'
           'bad=0\nfail() { echo "FAIL $*" >&2; bad=1; }\n')
@@ -395,11 +495,16 @@ def undo_text(c):
               f'rm -f {PROFILE} || fail {PROFILE}\n')
     s += ('[ "$bad" = 0 ] || { echo "UNDO INCOMPLETE: the steps named FAIL above did not finish; the others did" >&2; '
           'exit 1; }\n')
-    s += f'echo "DONE: /etc/liveapp-ci/host.conf sha256 $(hc); the {c["dvtest"]} user, its slice and the cgroup reaper stay"\n'
+    s += f'echo "DONE: /etc/liveapp-ci/host.conf sha256 $(hc); the {c["dvtest"]} user, its slice and the cgroup reaper stay'
+    if c['live'] is None:
+        # review r1 code, Opus P2-1: the installed config still has dvitest on, which runner-start refuses without DVITEST
+        s += (f'. Next, as {rs}: {REAL_AGAIN} (a config with no dvitest slots), then {START} (runscaler stays stopped until '
+              'then)')
+    s += '"\n'
     return s
 
 
-def render(argv):
+def render(argv, dv=False):
     new_path, cfg_path, out = argv[:3]
     out = os.path.realpath(out)
     if not SAFE.fullmatch(out):
@@ -451,24 +556,36 @@ def render(argv):
         bc.agree(chk, cfg, new, s)
     if not s or chk.red:
         raise Refuse(f'budget-check: {cfg_path} cannot be counted or is not {new_path}\'s (RED above): nothing rendered')
-    bad = cutover(new, cfg, bc)
-    if bad:
-        raise Refuse(f'{new_path} and {cfg_path} are not the approved cutover (PLAN C1, split X): {"; ".join(bad)}: '
-                     f'nothing rendered')
     con, _, cpu, mem = s
-    live_bytes, live = go_live(new_bytes, new)
-    try:
-        if bc.parse_host(live_bytes, 'the go-live') != live:
-            raise bc.Refuse('the go-live host config does not read as the new one with the Docker set\'s name and label')
-    except bc.Refuse as e:
-        raise Refuse(str(e))
+    if dv:
+        bad = dvitest_only(old_bytes, old, new_bytes, new)
+        if bad:
+            raise Refuse(f'{new_path} is not the dvitest-only change: {"; ".join(bad)}: nothing rendered')
+        dv_fit(bc, chk, s, new['HOST_RESERVE_MIB'])
+        if chk.red:
+            raise Refuse(f'budget-check: {cfg_path} does not fit this host (RED above): nothing rendered')
+        live_bytes = None
+    else:
+        bad = cutover(new, cfg, bc)
+        if bad:
+            raise Refuse(f'{new_path} and {cfg_path} are not the approved cutover (PLAN C1, split X): {"; ".join(bad)}: '
+                         f'nothing rendered')
+        live_bytes, live = go_live(new_bytes, new)
+        try:
+            if bc.parse_host(live_bytes, 'the go-live') != live:
+                raise bc.Refuse('the go-live host config does not read as the new one with the Docker set\'s name and '
+                                'label')
+        except bc.Refuse as e:
+            raise Refuse(str(e))
     apparmor = read(argv[4]) if len(argv) == 5 else None
     if apparmor is not None and includes(apparmor):
         raise Refuse(f'{argv[4]}: an include from outside {APPARMOR_DIR}, which apparmor_parser would load and the '
                      f'shown text does not hold, or a line where this check cannot tell: '
                      f'{"; ".join(includes(apparmor))}: nothing rendered')
     c = dict(old=old_bytes, new=new_bytes, live=live_bytes, old_sha=sha(old_bytes), new_sha=sha(new_bytes),
-             live_sha=sha(live_bytes), rs=rs, run=run, dvtest=u,
+             live_sha=None if live_bytes is None else sha(live_bytes), rs=rs, run=run, dvtest=u,
+             titles=('the dvitest-only change (dvitest on; nothing else)', 'the way back of the dvitest-only change')
+             if dv else ('the D81 docker change (PLAN C1)', 'the way back of the D81 docker change (PLAN 5)'),
              cpu=cpu, mem=mem, apparmor=apparmor, slice=bc.slice_text(con, mem, nproc()),
              tmpfiles=f'd /run/ci-slots 2750 {rs} {u} -\nd /run/ci-slots/granted 0700 {rs} {rs} -\n',
              canaries=((u, f'/home/{u}/.wall-canary'), (run, f'/home/{run}/.wall-canary'),
@@ -476,12 +593,24 @@ def render(argv):
              reaper=read(os.path.join(LD, 'sbin', 'dvt-reaper')),
              units=[(n, read(os.path.join(LD, 'config', n)).decode().replace('@RS_USER@', rs)) for n in UNITS])
     texts = [(name, f(c).encode('utf-8', 'surrogateescape'))
-             for name, f in (('root-change.sh', change_text), ('root-live.sh', live_text), ('root-undo.sh', undo_text))]
+             for name, f in (('root-change.sh', change_text), ('root-live.sh', live_text), ('root-undo.sh', undo_text))
+             if not (dv and f is live_text)]
     for name, data in texts:
         with open(os.path.join(out, name), 'wb') as f:
             f.write(data)
     for name, data in texts:
         print(f'{os.path.join(out, name)}: {name} sha256 {sha(data)}')
+    if dv:
+        (ch, chs), (ud, uds) = ((os.path.join(out, n), sha(d)) for n, d in texts)
+        print(f'\nThe change turns dvitest on and changes nothing else: dvitest slot: {cpu} cpus, {mem} MiB; reserve '
+              f'{new["HOST_RESERVE_MIB"]} MiB. Compare them with the plan before you run the change.')
+        print(f'\nOnly on this host, run the change as an operator with sudo. The line has {rs} read {ch} (a regular '
+              f'file of at most 1 MiB only) into a folder only root can write, checks the copy\'s sha256 against the one '
+              f'above, shows you that copy, and runs it only when you type yes:\n  {operator_line(ch, chs, rs)}\n'
+              f'Only to go back: as {rs}, {STOP}; then run the undo the same way (it shows {ud} and asks):\n'
+              f'  {operator_line(ud, uds, rs)}\nthen as {rs}: {REAL_AGAIN}, and {START}. Keep {out} and these lines: '
+              f'after the change this render refuses, so this undo is the only way back.')
+        return
     (ch, chs), (lv, lvs), (ud, uds) = ((os.path.join(out, n), sha(d)) for n, d in texts)
     print(f'\nThe small lane (set {SMALL}) takes the jobs labelled {new["SMALL_LABEL"]}, from SMALL_LABEL: compare it '
           f'with the plan before you run the change.')
@@ -493,7 +622,7 @@ def render(argv):
           f'Only to go back, run the undo the same way (it shows {ud} and asks):\n  {operator_line(ud, uds, rs)}')
 
 
-def check(cfg_path):
+def check(cfg_path, dv=False):
     """--check CONFIG (C5, before C6): the installed CONFIG and /etc's host config are THE APPROVED CUTOVER and agree
     (budget-check's slots and agree): the values C1 checked are the ones installed"""
     bc = budget()
@@ -512,26 +641,33 @@ def check(cfg_path):
     s = bc.slots(chk, cfg)
     if s:
         bc.agree(chk, cfg, keys, s)
-    for b in cutover(keys, cfg, bc):
-        chk.that(False, '', f'not the approved cutover: {b}')
-    print(f'GREEN: {cfg_path} and {HOST_CONF} are the approved cutover (PLAN C1, split X)' if s and not chk.red
-          else f'RED: {cfg_path} and {HOST_CONF} are not the approved cutover: do not enable runscaler')
+    what = 'the dvitest-only change' if dv else 'the approved cutover'
+    for b in dv_host(keys) if dv else cutover(keys, cfg, bc):
+        chk.that(False, '', f'not {what}: {b}')
+    if dv and s:
+        dv_fit(bc, chk, s, keys.get('HOST_RESERVE_MIB', ''))
+        dv_installed(bc, chk, keys, s)
+    print(f'GREEN: {cfg_path} and {HOST_CONF} are {what}{"" if dv else " (PLAN C1, split X)"}' if s and not chk.red
+          else f'RED: {cfg_path} and {HOST_CONF} are not {what}: do not enable runscaler')
     return 0 if s and not chk.red else 1
 
 
 def main(argv):
-    if len(argv) == 2 and argv[0] == '--check':
+    if argv[:1] == ['--check'] and (len(argv) == 2 or (len(argv) == 3 and argv[1] == '--dvitest-only')):
         try:
-            return check(argv[1])
+            return check(argv[-1], len(argv) == 3)
         except Refuse as e:
             print(f'd81-root: REFUSE {e}', file=sys.stderr)
             return 1
-    if not (len(argv) == 3 or (len(argv) == 5 and argv[3] == '--apparmor')) or not os.path.isdir(argv[2]):
-        print('usage: d81-root NEW_HOST_CONF CONFIG OUT_DIR [--apparmor PROFILE]  (OUT_DIR: a folder) | --check CONFIG',
-              file=sys.stderr)
+    dv = argv[:1] == ['--dvitest-only']
+    if dv:
+        argv = argv[1:]
+    if not (len(argv) == 3 or (not dv and len(argv) == 5 and argv[3] == '--apparmor')) or not os.path.isdir(argv[2]):
+        print('usage: d81-root NEW_HOST_CONF CONFIG OUT_DIR [--apparmor PROFILE] | d81-root --dvitest-only NEW_HOST_CONF CONFIG OUT_DIR  (OUT_DIR: a folder) | '
+              '--check [--dvitest-only] CONFIG', file=sys.stderr)
         return 2
     try:
-        render(argv)
+        render(argv, dv)
     except Refuse as e:
         print(f'd81-root: REFUSE {e}', file=sys.stderr)
         return 1
