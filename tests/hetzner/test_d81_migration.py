@@ -19,7 +19,8 @@ whose host config is the Pool's, so the undo's guard is the one the operator run
 Each step's pair of binary and config is one runner-start starts, and the unit starts only at a person's enable.
 THE RELEASE IS A5's (review r2, Codex P1-1): 03's PINNED is the fork's tag, N.N.N-liveapp.N, and WAYBACK is v0.22.0,
 the pin before (a5); the binaries are the cells' substitutes (their sha256 pinned as every pool cell pins them), and
-Pins checks that v0.22.0's real pins are the ones the shipped 03 names. The way back ends with the budget check of the
+Pins checks that the shipped 03 (a later release: it pins v0.23.0-liveapp.4) names A5's release, v0.23.0-liveapp.3, as its
+way back, with its real pins. The way back ends with the budget check of the
 restored host config, which has no HOST_RESERVE_MIB: `budget-check --reserve 16384` (review r2, Codex P2-10).
 Controls: the plan's first order (the binary step after the disable, or after the host config changed) is refused,
 nothing changed; the undo refuses a host config edited after the go-live; a pin A5 has not filled refuses 03 real; the budget check of the restored config without --reserve
@@ -47,15 +48,17 @@ LIVE = ('liveapp-linux-d81-docker', 'liveapp-linux-docker')     # D4's go-live: 
 TODAY = dict(MAIN_SET='liveapp-linux-d81-gate', MAIN_LABEL='liveapp-linux-gate', SMALL_SET='liveapp-linux-d81-pool',
              SMALL_LABEL='liveapp-linux')
 CUTOVER = dict(SMALL_SET='liveapp-linux-d81-small', SMALL_LABEL='test-lane-small')    # the label: a stand-in
-NEW_HOST = (CONF.replace('linux-ci-docker', PROBE) + 'EXTRA2_SET=liveapp-linux-d81-pool\nEXTRA2_LABEL=liveapp-linux\n'
+# the D81's cutover (C, 2026-12-18) marked the Docker set privileged: A5's v0.23.0-liveapp.3 starts no capability-list
+# daemon (03's NARROW_DIND)
+NEW_HOST = (CONF.replace('linux-ci-docker', PROBE).replace('EXTRA1_DIND_CAPS=SYS_ADMIN:NET_ADMIN:SYS_CHROOT', 'EXTRA1_DIND_CAPS=privileged') + 'EXTRA2_SET=liveapp-linux-d81-pool\nEXTRA2_LABEL=liveapp-linux\n'
             'DVITEST=on\nHOST_RESERVE_MIB=16384\nDVTEST_USER=dvtest\n')
 NUMS = dict(CONCURRENT=4, MAX=4, CPU=8, MEMORY=12288, SMALL_MAX=4, SMALL_CPU=2, SMALL_MEMORY=2048,     # split X (3.2)
             EXTRA1_MAX=4, EXTRA1_CPU=2, EXTRA1_MEMORY=2048, EXTRA1_DIND_CPU=6, EXTRA1_DIND_MEMORY=10240,
             EXTRA1_DIND_PIDS=16384, EXTRA2_MAX=4, EXTRA2_CPU=4, EXTRA2_MEMORY=4096)
 TAG = '0.23.0-liveapp.3'        # A5's fork release (the D81 docker plan)
 WAYBACK = '0.22.0'              # the pin before A5: the D81 runs it today, and the way back ends on it
-REAL_0220 = ('b37e6d4c27d937b6e2c9f7fefb3f1f0cbf0391896dbc9f943e81698556316b27',     # its tarball's sha256
-             '4ae4b0f34d9736e8ae0f68afbb8a4f83e3350b1804ec63bb37490e3ed0c9082e')     # its runner's (way back step 5)
+REAL_LIVEAPP3 = ('17474de96336bfbfd4339acec61065ed3ffb7a530e52ec40ac84ab695282fad1',  # A5's release: its tarball's
+                 'a15f9007503cf5a70f9f6132398a137c906ecbb19440070df8a975a6e1d52109')  # and its runner's sha256
 FORK_URL = 'https://github.com/liveappbase/runscaler/releases/download/v%s/runner-linux-amd64.tar.gz'
 UP_URL = 'https://github.com/ysya/runscaler/releases/download/v%s/runner-linux-amd64.tar.gz'
 S03 = os.path.join(REPO, 'linux-docker', 'setup', '03-runscaler.sh')
@@ -416,15 +419,20 @@ def budget(p, *flags):
 
 @needs_container
 class Pins(unittest.TestCase):
-    def test_the_way_back_binary_is_v0_22_0_s_real_pin(self):
-        """the shipped 03 names v0.22.0 with its real sha256s: as PINNED before A5, as WAYBACK after it (way back step
-        5 reads back 4ae4b0f3...9082e)"""
+    def test_the_way_back_is_v0_23_0_liveapp_3_s_real_pin_and_both_advertise(self):
+        """after A5 the hosts run v0.23.0-liveapp.3 with the slot broker (the D81 since C, Hetzner since 2026-12-18): the
+        release that pins .4 names .3 as WAYBACK with its real sha256s (0.22.0 has no broker: DVITEST=on is RED on it),
+        and ADVERTISING names both (each tells GitHub only the slots a set can get)"""
         with open(S03) as f:
             text = f.read()
         pins = dict(re.findall(r'^(PINNED|TGZ_SHA|BIN_SHA|WAYBACK|WAYBACK_TGZ_SHA|WAYBACK_BIN_SHA)=(.*)$', text, re.M))
-        got = [(pins[v], pins[t], pins[b]) for v, t, b in (('PINNED', 'TGZ_SHA', 'BIN_SHA'),
-                                                           ('WAYBACK', 'WAYBACK_TGZ_SHA', 'WAYBACK_BIN_SHA'))]
-        self.assertIn((WAYBACK,) + REAL_0220, got)
+        self.assertEqual((pins['WAYBACK'], pins['WAYBACK_TGZ_SHA'], pins['WAYBACK_BIN_SHA']), (TAG,) + REAL_LIVEAPP3)
+        self.assertNotEqual(pins['PINNED'], TAG)
+        adv = re.findall(r'^ADVERTISING="([0-9a-f ]*)"$', text, re.M)
+        self.assertEqual(len(adv), 1)
+        self.assertEqual(sorted(adv[0].split()), sorted([pins['BIN_SHA'], REAL_LIVEAPP3[1]]))
+        # only the pinned one starts a capability-list daemon: .3 starts it privileged only (03's NARROW_DIND)
+        self.assertEqual(re.findall(r'^NARROW_DIND="([0-9a-f ]*)"$', text, re.M), [pins['BIN_SHA']])
 
     def test_a_pin_a5_has_not_filled_refuses_03_real_and_nothing_is_installed(self):
         for name, edit in (('TGZ_SHA empty', ('TGZ_SHA', '')), ('BIN_SHA a placeholder', ('BIN_SHA', 'FILL-AT-A5')),

@@ -38,7 +38,12 @@ CONF = ('EXTRA1_SET=linux-ci-docker\nEXTRA1_LABEL=linux-ci-docker\nEXTRA1_DOCKER
         'EXTRA1_DIND_CAPS=SYS_ADMIN:NET_ADMIN:SYS_CHROOT\n' % DIND)
 NUMS = dict(CONCURRENT=5, EXTRA1_MAX=1, EXTRA1_CPU=2, EXTRA1_MEMORY=2048, EXTRA1_DIND_CPU=6, EXTRA1_DIND_MEMORY=10240,
             EXTRA1_DIND_PIDS=16384)
-PROFILE = '/home/root/build/config/seccomp-userns-min-v29.9.0.json'    # RS_USER=root in the sandbox
+PROFILE = '/home/root/build/config/seccomp-dind-v29.9.0.json'    # the dind daemon's; RS_USER=root in the sandbox
+USERNS_MIN = 'seccomp-userns-min-v29.9.0.json'                   # 02-d1.sh's: D1's own daemon, never the dind one
+# night 3 (2026-12-19, the D81's D1, docker:29.9.0-dind): the narrowest list that passed (Docker's 14 defaults + 2)
+MEASURED = ('CHOWN DAC_OVERRIDE FSETID FOWNER MKNOD NET_RAW SETGID SETUID SETFCAP SETPCAP NET_BIND_SERVICE SYS_CHROOT '
+            'KILL AUDIT_WRITE SYS_ADMIN NET_ADMIN').split()
+LD = os.path.join(REPO, 'linux-docker')
 BLOCK = ('\n[scaleset.docker]\ncpu = 2\nmemory = 2048\ndaemon-mode = "dind"\ndind-image = "docker@%s"\ndind-cpu = 6\n'
          'dind-memory = 10240\ndind-pids-limit = 16384\ndind-capabilities = ["SYS_ADMIN", "NET_ADMIN", "SYS_CHROOT"]\n'
          'dind-seccomp-profile = "%s"\ndind-no-new-privileges = true\n' % (DIND, PROFILE))
@@ -46,10 +51,25 @@ SLOTS = ('\n[slots]\nsocket = "/run/ci-slots/broker.sock"\ndvitest = "%s"\noff-f
          'lease-max-min = 90\nslot-cpus = %d\nslot-memory-mib = %d\n')
 
 
+def narrow(p, *shas):
+    """03's NARROW_DIND line (in ~/build) names SHAS"""
+    path = os.path.join(p.build, 'setup', '03-runscaler.sh')
+    with open(path) as f:
+        text = f.read()
+    lines = re.findall(r'^NARROW_DIND=.*$', text, re.M)
+    if len(lines) != 1:
+        raise AssertionError('03: %d NARROW_DIND= lines, want 1' % len(lines))
+    with open(path, 'w') as f:
+        f.write(text.replace(lines[0] + '\n', 'NARROW_DIND="%s"\n' % ' '.join(shas)))
+    p.rewrite_pins()
+
+
 def pinned(p):
-    """03's ADVERTISING names the sandbox's pinned runscaler"""
+    """03's ADVERTISING and NARROW_DIND name the sandbox's pinned runscaler"""
     with open(os.path.join(p.build, 'setup', '03-runscaler.sh')) as f:
-        advertising(p, re.search(r'^BIN_SHA=([0-9a-f]{64})$', f.read(), re.M).group(1))
+        sha = re.search(r'^BIN_SHA=([0-9a-f]{64})$', f.read(), re.M).group(1)
+    advertising(p, sha)
+    narrow(p, sha)
 
 
 def docker_host(test, conf=CONF, nums=None, advertise=True):
@@ -70,6 +90,60 @@ def start(p, text):
     p.write(f, text, 0o600)
     return p.run(['bash', os.path.join(p.build, 'bin', 'runner-start'), 'validate'],
                  env=dict(p.env(), RUNNER_START_CONFIG=f))
+
+
+def data(path, key):
+    """the one KEY=value line of a file, as data"""
+    with open(path) as f:
+        got = re.findall(r'^%s=(.*)$' % key, f.read(), re.M)
+    if len(got) != 1:
+        raise AssertionError('%s: %d %s= lines, want 1' % (path, len(got), key))
+    return got[0]
+
+
+class DindProfile(unittest.TestCase):
+    """the dind daemon's own seccomp profile (night 3): 02-d1.sh's userns-min plus ONE rule, the key calls -> ENOSYS
+    (38): inner runc then skips its session keyring (it does on ENOSYS, not on EPERM); no key call is allowed
+    (request_key would make the kernel run a host helper). 03 and runner-start each pin its sha256, and agree."""
+
+    def load(self, name):
+        with open(os.path.join(LD, 'config', name), 'rb') as f:
+            raw = f.read()
+        import json
+        return raw, json.loads(raw)
+
+    def test_it_is_userns_min_plus_the_key_calls_as_enosys_and_nothing_else(self):
+        _, base = self.load(USERNS_MIN)
+        _, dind = self.load(os.path.basename(PROFILE))
+        rule = {'names': ['keyctl', 'add_key', 'request_key'], 'action': 'SCMP_ACT_ERRNO', 'errnoRet': 38}
+        self.assertEqual(dind['syscalls'][:-1], base['syscalls'])
+        self.assertEqual(dind['syscalls'][-1], rule)
+        self.assertEqual({k: v for k, v in dind.items() if k != 'syscalls'},
+                         {k: v for k, v in base.items() if k != 'syscalls'})
+        self.assertFalse([r for r in dind['syscalls'] if r.get('action') == 'SCMP_ACT_ALLOW'
+                          and set(r['names']) & set(rule['names'])])
+
+    def test_03_and_runner_start_name_it_and_pin_its_sha256(self):
+        raw, _ = self.load(os.path.basename(PROFILE))
+        s03, rs = os.path.join(LD, 'setup', '03-runscaler.sh'), os.path.join(LD, 'bin', 'runner-start')
+        self.assertEqual(data(s03, 'DIND_PROFILE'), os.path.basename(PROFILE))
+        self.assertEqual(data(rs, 'DIND_PROFILE'), os.path.basename(PROFILE))
+        self.assertEqual(data(s03, 'DIND_PROFILE_SHA'), hashlib.sha256(raw).hexdigest())
+        self.assertEqual(data(rs, 'DIND_PROFILE_SHA'), hashlib.sha256(raw).hexdigest())
+        self.assertNotEqual(data(os.path.join(LD, 'setup', '02-d1.sh'), 'PROFILE'), os.path.basename(PROFILE))
+
+    def test_the_documented_capability_list_is_the_measured_one(self):
+        """review r1 (plan), Opus P2-1: host.conf.example's example and the README's list are night 3's, in full (the
+        fork gives the daemon only the listed capabilities: R1's three alone did not start it)"""
+        ex = data(os.path.join(LD, 'host.conf.example'), '#EXTRA1_DIND_CAPS')
+        with open(os.path.join(LD, 'README.md')) as f:
+            readme = re.findall(r'`EXTRA<n>_DIND_CAPS=([A-Z_:]+)`', f.read())
+        self.assertEqual(len(readme), 1, readme)
+        for got in (ex, readme[0]):
+            self.assertEqual(sorted(got.split(':')), sorted(MEASURED))
+            self.assertEqual(len(got.split(':')), len(MEASURED))
+        with open(os.path.join(LD, 'host.conf.example')) as f:
+            self.assertIn('only these', f.read())
 
 
 @needs_container
@@ -97,9 +171,10 @@ class Render(unittest.TestCase):
         self.assertIn('dind-no-new-privileges = true\n', text)
         self.assertIn('privileged', r.stdout)
 
-    def test_the_seccomp_profile_is_02_d1_s(self):
+    def test_d1_s_own_profile_is_still_userns_min(self):
+        """the dind daemon's profile is its own (DindProfile); 02-d1.sh's, D1's daemon's, does not change"""
         with open(os.path.join(REPO, 'linux-docker', 'setup', '02-d1.sh')) as f:
-            self.assertEqual(re.findall(r'^PROFILE=(.*)$', f.read(), re.M), [os.path.basename(PROFILE)])
+            self.assertEqual(re.findall(r'^PROFILE=(.*)$', f.read(), re.M), [USERNS_MIN])
 
     def bad(self, cases):
         """Each (name, host config, pool.env over NUMS (None: no such line), the word the refusal names): exit 1,
@@ -140,6 +215,38 @@ class Render(unittest.TestCase):
                   ('no dind pids', CONF, dict(EXTRA1_DIND_PIDS=None), 'EXTRA1_DIND_PIDS'),
                   ('a daemon mode', CONF, dict(EXTRA1_DOCKER=1), 'got [EXTRA1_DOCKER=1]'),
                   ('dind cpu 0', CONF, dict(EXTRA1_DIND_CPU=0), 'got [EXTRA1_DIND_CPU=0]')))
+
+    def test_a_capability_list_needs_a_runscaler_that_can_run_it(self):
+        """review r1 code, Opus P2-1: v0.23.0-liveapp.3 (the way back, in ADVERTISING) starts a daemon only privileged;
+        a capability-list set for it would fail every Docker job: refused unless 03's NARROW_DIND names the runscaler"""
+        from tests.hetzner.test_render import way_back
+        priv = CONF.replace('EXTRA1_DIND_CAPS=SYS_ADMIN:NET_ADMIN:SYS_CHROOT', 'EXTRA1_DIND_CAPS=privileged')
+        for name, conf, want in (('the way back, a list', CONF, 1), ('the way back, privileged', priv, 0)):
+            with self.subTest(name):
+                p = docker_host(self, conf)
+                os.makedirs(os.path.join(p.HOME, 'bin'), exist_ok=True)
+                wb = way_back(self, p, install=True)
+                with open(os.path.join(p.build, 'setup', '03-runscaler.sh')) as f:
+                    advertising(p, re.search(r'^BIN_SHA=([0-9a-f]{64})$', f.read(), re.M).group(1), wb)
+                r = p.s03('real')
+                self.assertEqual(r.returncode, want, r.stdout[-3000:] + r.stderr)
+                if want:
+                    self.assertIn('NARROW_DIND', r.stdout)
+                    self.assertIsNone(p.config())
+        p = docker_host(self)                              # the pinned one, not in NARROW_DIND
+        narrow(p)
+        r = p.s03('real')
+        self.assertEqual(r.returncode, 1, r.stdout[-3000:] + r.stderr)
+        self.assertIn('NARROW_DIND', r.stdout)
+        p = docker_host(self)                              # a NARROW_DIND that is not sha256s: every mode refuses
+        narrow(p, 'FILL-ME')
+        r = p.s03('real')
+        self.assertEqual(r.returncode, 1, r.stdout[-3000:] + r.stderr)
+        self.assertIn('NARROW_DIND="FILL-ME" is not sha256s', r.stdout)
+        self.assertIsNone(p.config())
+        p = docker_host(self)                              # control: the pinned one, in NARROW_DIND
+        r = p.s03('real')
+        self.assertEqual(r.returncode, 0, r.stdout[-3000:] + r.stderr)
 
     def test_a_docker_set_needs_an_advertising_runscaler(self):
         p = docker_host(self, advertise=False)
@@ -199,20 +306,23 @@ class Slots(unittest.TestCase):
 class Seccomp(unittest.TestCase):
     """the rendered dind-seccomp-profile is RS_USER's own copy, and 03 checks it before it renders"""
 
-    def test_control_the_profile_is_rs_user_s_copy_and_02_d1_s(self):
+    def test_control_the_profile_is_rs_user_s_copy_and_the_dind_one(self):
         p = docker_host(self)
         r = p.s03('real')
         self.assertEqual(r.returncode, 0, r.stdout[-3000:] + r.stderr)
         self.assertIn('dind-seccomp-profile = "%s"\n' % PROFILE, p.config())
         self.assertTrue(PROFILE.startswith(p.HOME + '/build/config/'))
-        with open(os.path.join(REPO, 'linux-docker', 'setup', '02-d1.sh')) as f:
-            want = re.search(r'^PROFILE_SHA=([0-9a-f]{64})$', f.read(), re.M).group(1)
+        want = data(os.path.join(LD, 'setup', '03-runscaler.sh'), 'DIND_PROFILE_SHA')
         with open(PROFILE, 'rb') as f:
             self.assertEqual(hashlib.sha256(f.read()).hexdigest(), want)
 
-    def test_a_profile_that_is_missing_or_not_02_d1_s_is_refused(self):
+    def test_a_profile_that_is_missing_or_not_the_dind_one_is_refused(self):
+        def userns_min(f):
+            with open(os.path.join(LD, 'config', USERNS_MIN), 'rb') as src, open(f, 'wb') as dst:
+                dst.write(src.read())
         for name, spoil, word in (('missing', os.remove, 'seccomp'),
                                   ('changed', lambda f: open(f, 'a').write(' '), 'sha256'),
+                                  ('02-d1.sh\'s userns-min under its name', userns_min, 'sha256'),
                                   ('a folder', lambda f: (os.remove(f), os.mkdir(f)), 'seccomp'),
                                   ('a symlink to a good copy', lambda f: (os.rename(f, f + '.real'), os.symlink(f + '.real', f)),
                                    'seccomp'),
@@ -285,6 +395,27 @@ class Preview(unittest.TestCase):
         self.assertEqual(sets(text), ['linux-ci-main', 'linux-ci-docker', 'linux-ci-small'])
         self.nothing_installed(p)
         self.assertNotIn('version', ' '.join(' '.join(c) for c in p.calls('docker')))
+
+    def test_a_dind_profile_that_is_not_its_pinned_bytes_writes_no_out(self):
+        """preview runs no runner-start: 03's own sha256 check is the one that refuses here (C2 before the root change)"""
+        for name, raw in (('one byte', None), ('userns-min', USERNS_MIN)):
+            with self.subTest(name):
+                p, new, nums, out = self.setup()
+                f = os.path.join(p.build, 'config', os.path.basename(PROFILE))
+                if raw is None:
+                    with open(f, 'a') as h:
+                        h.write(' ')
+                else:
+                    with open(os.path.join(LD, 'config', raw), 'rb') as src, open(f, 'wb') as dst:
+                        dst.write(src.read())
+                r = self.preview(p, new, nums, out)
+                self.assertEqual(r.returncode, 1, r.stdout[-3000:] + r.stderr)
+                self.assertIn('DIND_PROFILE_SHA', r.stdout)
+                self.assertFalse(os.path.lexists(out))
+                self.nothing_installed(p)
+        p, new, nums, out = self.setup()                  # control: the pinned bytes render
+        r = self.preview(p, new, nums, out)
+        self.assertEqual(r.returncode, 0, r.stdout[-3000:] + r.stderr)
 
     def test_it_refuses_what_a_render_refuses_and_writes_no_out(self):
         p, new, nums, out = self.setup()
@@ -401,6 +532,9 @@ class Guard(unittest.TestCase):
         self.refused(p, priv, 'dind-capabilities')
         self.refused(p, text.replace('["SYS_ADMIN", "NET_ADMIN", "SYS_CHROOT"]', '[]'), 'dind-capabilities')
         self.refused(p, text.replace('"SYS_CHROOT"]', '"sys_chroot"]'), 'dind-capabilities')
+        self.refused(p, text.replace('dind-seccomp-profile = "%s"' % PROFILE,
+                                     'dind-seccomp-profile = "%s"' % os.path.join(os.path.dirname(PROFILE), USERNS_MIN)),
+                     'dind-seccomp-profile')
         self.refused(p, text.replace('dind-seccomp-profile = "%s"' % PROFILE, 'dind-seccomp-profile = "/tmp/x.json"'),
                      'dind-seccomp-profile')
         self.refused(p, re.sub(r'(?m)^dind-seccomp-profile = .*\n', '', text), 'dind-seccomp-profile')
@@ -409,6 +543,34 @@ class Guard(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr)
         self.refused(q, ptext.replace('dind-no-new-privileges = true\n', 'dind-no-new-privileges = true\n'
                                       'dind-capabilities = ["SYS_ADMIN"]\n'), 'dind-capabilities')
+
+    def test_runner_start_checks_the_profile_s_bytes(self):
+        """review r1 (plan), Opus P2-3: ~/build is replaced by every release install; a profile that changed under the
+        same name after 03 rendered is refused at validate and run, before runscaler opens it"""
+        p, text = self.render(self)
+        r = start(p, text)                                          # control: the rendered file
+        self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr)
+        with open(PROFILE, 'rb') as f:
+            raw = f.read()
+        for name, spoil in (('one byte', raw[:-2] + b' ' + raw[-1:]), ('userns-min', None)):
+            with self.subTest(name):
+                if spoil is None:
+                    with open(os.path.join(LD, 'config', USERNS_MIN), 'rb') as f:
+                        spoil = f.read()
+                with open(PROFILE, 'wb') as f:
+                    f.write(spoil)
+                self.refused(p, text, 'sha256')
+        with open(PROFILE + '.real', 'wb') as f:                  # review r1 code, Opus P2-3: the right bytes,
+            f.write(raw)                                            # through a symlink
+        os.remove(PROFILE)
+        os.symlink(PROFILE + '.real', PROFILE)
+        self.refused(p, text, 'is not a regular file')
+        os.remove(PROFILE)
+        self.refused(p, text, 'is not a regular file')
+        q, ptext = self.render(self, CONF.replace('SYS_ADMIN:NET_ADMIN:SYS_CHROOT', 'privileged') + 'DVITEST=on\n')
+        os.remove(PROFILE)                                          # control: a privileged set reads no profile
+        r = start(q, ptext)
+        self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr)
 
     def test_no_new_privileges_must_be_true(self):
         p, text = self.render(self)
