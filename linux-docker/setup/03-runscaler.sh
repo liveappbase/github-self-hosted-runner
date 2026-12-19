@@ -30,8 +30,8 @@
 # registers a NEW set is rendered only with the unit stopped (a crash restart must not register it before the
 # operator's go).
 # THE RUNSCALERS (runscaler 0.12 bump, slice H2a; the H2 plan's M-2; runscaler 0.22 bump H3, D1): the two this
-# release knows, in ONE block (below): PINNED (v0.23.0-liveapp.3: TGZ_SHA, its release tarball's sha256,
-# ~/build/dl/runner-linux-amd64.tar.gz of Install step 4; BIN_SHA, its `runner`'s) and WAY-BACK (v0.22.0, the release
+# release knows, in ONE block (below): PINNED (v0.23.0-liveapp.4: TGZ_SHA, its release tarball's sha256,
+# ~/build/dl/runner-linux-amd64.tar.gz of Install step 4; BIN_SHA, its `runner`'s) and WAY-BACK (v0.23.0-liveapp.3, the release
 # before: WAYBACK_TGZ_SHA, WAYBACK_BIN_SHA). pool-image.sh reads BIN_SHA and WAYBACK_BIN_SHA from this file as data.
 # A version is a tag (TAGRE): upstream's N.N.N (ysya/runscaler) or our fork's N.N.N-liveapp.N (liveappbase/runscaler,
 # the D81 docker plan's A5, which moves today's pin to WAY-BACK). THE RUNSCALERS' FORM: a version that is not a tag, a
@@ -44,7 +44,7 @@
 # one, real leaves it as it is and validates with it. real and render REFUSE, before anything changes, a ~/bin/runner
 # that is neither the pinned runscaler (BIN_SHA) nor the way-back one (WAYBACK_BIN_SHA), by sha256, naming
 # `pool-image.sh runscaler`, the one step that changes it: an image switch (a person's up, the updater's switch) runs
-# on v0.23.0-liveapp.3, or after a way back on v0.22.0.
+# on v0.23.0-liveapp.4, or after a way back on v0.23.0-liveapp.3.
 # THE STAGE (runscaler 0.12 bump, slice H2b-1; the H2 plan's M-3 (c) and (d), R-1, R-2): `stage VERSION RULE`, run by
 # `pool-image.sh runscaler` under its lock, after its preconditions (it restarts runscaler itself, after this). VERSION
 # is PINNED or WAYBACK (else usage, or REFUSE). In order: config.toml must name ONE image (the image the render names:
@@ -113,9 +113,11 @@
 # digest), dind-cpu, dind-memory and dind-pids-limit (pool.env's EXTRA<n>_DIND_CPU, _DIND_MEMORY, _DIND_PIDS, each
 # needed) and dind-no-new-privileges true; with EXTRA<n>_DIND_CAPS=CAP:CAP... also dind-capabilities and
 # dind-seccomp-profile; with EXTRA<n>_DIND_CAPS=privileged neither (a privileged daemon).
-# THE SECCOMP PROFILE: 02-d1.sh's PROFILE, as RS_USER's own copy in ~/build/config (the fork runs as RS_USER and opens
-# it; RUN_USER's ~/.config/docker copy is not RS_USER's to read). Before it renders, 03 refuses when that file is not a
-# regular file of RS_USER's, writable by RS_USER only and readable, or its sha256 is not 02-d1.sh's PROFILE_SHA (data).
+# THE SECCOMP PROFILE: the dind daemon's own, DIND_PROFILE (below; not 02-d1.sh's PROFILE, which is D1's daemon's):
+# 02-d1.sh's userns-min plus the key calls as ENOSYS (B1 night 3: inner runc skips its session keyring on ENOSYS), as
+# RS_USER's own copy in ~/build/config (the fork runs as RS_USER and opens it). Before it renders, 03 refuses when that
+# file is not a regular file of RS_USER's, writable by RS_USER only and readable, or its sha256 is not DIND_PROFILE_SHA.
+# runner-start pins the same sha256 and checks the file at each start (~/build changes with every release install).
 # THE SLOTS (A2): the host config's DVITEST=on|off renders [slots]: the broker socket, dvitest, the off file in
 # RS_USER's ~/.config/runner, lease-max-min 90, and the largest slot of any set (a Docker set's: its runner and its
 # daemon). No DVITEST line: no [slots]. A Docker set or DVITEST needs a runscaler in ADVERTISING (the release with both).
@@ -195,16 +197,20 @@ B=$HOME/build; POOL=$R/pool.env; [ "$MODE" != preview ] || POOL=$PPOOL
 D1=unix:///home/${RUN_USER}/run/docker.sock
 LOGF=/home/${RS_USER}/.config/runner/runner.log   # RUNSCALER'S LOG (the header): what the render's log-file names
 # THE RUNSCALERS (the header): PINNED, then WAY-BACK
-PINNED=0.23.0-liveapp.3
-TGZ_SHA=17474de96336bfbfd4339acec61065ed3ffb7a530e52ec40ac84ab695282fad1
-BIN_SHA=a15f9007503cf5a70f9f6132398a137c906ecbb19440070df8a975a6e1d52109
-WAYBACK=0.22.0
-WAYBACK_TGZ_SHA=b37e6d4c27d937b6e2c9f7fefb3f1f0cbf0391896dbc9f943e81698556316b27
-WAYBACK_BIN_SHA=4ae4b0f34d9736e8ae0f68afbb8a4f83e3350b1804ec63bb37490e3ed0c9082e
+PINNED=0.23.0-liveapp.4
+TGZ_SHA=7b987f97449e3b78ba31f666b64f011e567d72494244630e2d3e92dc3d07b4af
+BIN_SHA=fa5db38cd7ed7d8728ba06fa42d8c2d5f90dbea119b1d63efc433a4d165fccc0
+WAYBACK=0.23.0-liveapp.3
+WAYBACK_TGZ_SHA=17474de96336bfbfd4339acec61065ed3ffb7a530e52ec40ac84ab695282fad1
+WAYBACK_BIN_SHA=a15f9007503cf5a70f9f6132398a137c906ecbb19440070df8a975a6e1d52109
 # ADVERTISING: the runscalers (their `runner`'s sha256) that tell GitHub only the slots a set can get now, so the sets'
 # max-runners may add up to more than `concurrent` (THE EXTRA SETS, the header). Our fork's releases do (from
 # v0.23.0-liveapp.3); upstream's do not.
-ADVERTISING="a15f9007503cf5a70f9f6132398a137c906ecbb19440070df8a975a6e1d52109"
+ADVERTISING="fa5db38cd7ed7d8728ba06fa42d8c2d5f90dbea119b1d63efc433a4d165fccc0 a15f9007503cf5a70f9f6132398a137c906ecbb19440070df8a975a6e1d52109"
+# NARROW_DIND: the runscalers (their `runner`'s sha256) that can start a capability-list daemon (EXTRA<n>_DIND_CAPS=CAP:...:
+# the fresh-cgroup entrypoint, our fork from v0.23.0-liveapp.4). An older one starts it only privileged: a list there
+# would fail every Docker job, so a render for it with a list is refused (the way back: privileged first; README).
+NARROW_DIND="fa5db38cd7ed7d8728ba06fa42d8c2d5f90dbea119b1d63efc433a4d165fccc0"
 RB=$HOME/bin/runner   # ONE DOOR (the header)
 dl_of() {   # dl_of VERSION: its download (THE RUNSCALERS, ONE DOOR): the pinned one's is Install step 4's file
   if [ "$1" = "$PINNED" ]; then echo "$B/dl/runner-linux-amd64.tar.gz"; else echo "$B/dl/runner-v$1-linux-amd64.tar.gz"; fi
@@ -232,6 +238,7 @@ die() { echo "FAIL $*"; exit 1; }
 # THE RUNSCALERS' FORM (the header): a pin A5 has not filled refuses every mode, before anything changes
 for k in PINNED WAYBACK; do [[ ${!k} =~ $TAGRE ]] || die "03's $k=[${!k}] is not a runscaler tag N.N.N or N.N.N-liveapp.N: fill the pin at A5 (the D81 docker plan): nothing changed"; done
 for k in TGZ_SHA BIN_SHA WAYBACK_TGZ_SHA WAYBACK_BIN_SHA; do [[ ${!k} =~ ^[0-9a-f]{64}$ ]] || die "03's $k=[${!k}] is not a sha256 (64 hex): fill the pin at A5 (the release's tarball and its runner): nothing changed"; done
+[[ $NARROW_DIND =~ ^([0-9a-f]{64}( [0-9a-f]{64})*)?$ ]] || die "03's NARROW_DIND=\"$NARROW_DIND\" is not sha256s (64 hex) apart by one space: nothing changed"
 [[ $ADVERTISING =~ ^([0-9a-f]{64}( [0-9a-f]{64})*)?$ ]] || die "03's ADVERTISING=\"$ADVERTISING\" is not sha256s (64 hex) apart by one space: fill the pin at A5: nothing changed"
 [ "$PINNED" != "$WAYBACK" ] || die "03's PINNED and WAYBACK are both $PINNED: fill the pin at A5 (WAYBACK is the pin before): nothing changed"
 sha() { [ "$(sha256sum "$1" | cut -d' ' -f1)" = "$2" ] || die "sha256 $1"; }
@@ -332,17 +339,16 @@ for n in 1 2 3 4 5 6 7 8 9; do
 done
 case $DVITEST in ''|on|off) ;; *) die "the host config's DVITEST=$DVITEST: want on or off (or no DVITEST line: no slots)" ;; esac
 [ -z "$DVITEST" ] || ok "slots: dvitest $DVITEST, the largest slot $SLOT_CPU cpus and $SLOT_MEM MiB"
-PROFILE=   # THE SECCOMP PROFILE (the header): 02-d1.sh's PROFILE and PROFILE_SHA, read as data; RS_USER's own copy
+PROFILE=   # THE SECCOMP PROFILE (the header): DIND_PROFILE, RS_USER's own copy, by DIND_PROFILE_SHA
+DIND_PROFILE=seccomp-dind-v29.9.0.json
+DIND_PROFILE_SHA=aa9743c09d591700b812fe67f72c87ad982cd6df5d89234cc1301e75bf523ebb
 if [ "$PROFILED" = 1 ]; then
-  PROFILE=$(sed -n 's/^PROFILE=\(seccomp-[A-Za-z0-9.-]*\.json\)$/\1/p' "$B/setup/02-d1.sh" 2> /dev/null)
-  [ "$(grep -c . <<< "$PROFILE")" = 1 ] || die "$B/setup/02-d1.sh names no one PROFILE=seccomp-*.json line: the Docker set's seccomp profile cannot be named"
-  psha=$(sed -n 's/^PROFILE_SHA=\([0-9a-f]\{64\}\)$/\1/p' "$B/setup/02-d1.sh" 2> /dev/null)
-  [ "$(grep -c . <<< "$psha")" = 1 ] || die "$B/setup/02-d1.sh names no one PROFILE_SHA=<64 hex> line: the Docker set's seccomp profile cannot be checked"
-  PROFILE=/home/${RS_USER}/build/config/$PROFILE
+  psha=$DIND_PROFILE_SHA
+  PROFILE=/home/${RS_USER}/build/config/$DIND_PROFILE
   { [ -f "$PROFILE" ] && ! [ -L "$PROFILE" ] && [ -r "$PROFILE" ] && [[ $(stat -c '%U %a' "$PROFILE") =~ ^${RS_USER}\ [0-7][0145][0145]$ ]]; } \
     || die "the Docker set's seccomp profile $PROFILE is not a regular file of ${RS_USER}'s, writable by ${RS_USER} only, that ${RS_USER} can read (the fork opens it as ${RS_USER}; ~/build is this release's linux-docker/); nothing changed"
-  [ "$(sha256sum < "$PROFILE" | cut -d' ' -f1)" = "$psha" ] || die "the seccomp profile $PROFILE: its sha256 is not 02-d1.sh's PROFILE_SHA ($psha): ~/build is not this release's linux-docker/; nothing changed"
-  ok "the Docker set's seccomp profile $PROFILE (sha256 = 02-d1.sh's PROFILE_SHA)"
+  [ "$(sha256sum < "$PROFILE" | cut -d' ' -f1)" = "$psha" ] || die "the seccomp profile $PROFILE: its sha256 is not DIND_PROFILE_SHA ($psha): ~/build is not this release's linux-docker/; nothing changed"
+  ok "the Docker set's seccomp profile $PROFILE (sha256 = DIND_PROFILE_SHA)"
 fi
 # CONCURRENT is its own key (process-wide): at most the sum of the sets' max-runners; below it only with an ADVERTISING
 # runscaler (checked once the runscaler is known, below).
@@ -415,6 +421,9 @@ runs=$BIN_SHA   # the runscaler this render is for (THE EXTRA SETS, the header)
 if [ "$MODE" = stage ]; then runs=$BIN; elif [ "$MODE" != preview ] && { [ -e "$RB" ] || [ -L "$RB" ]; }; then runs=${got%% *}; fi
 if [ "$DOCKERS" != 0 ] || [ -n "$DVITEST" ]; then   # THE DOCKER SET and THE SLOTS (the header): the fork's keys
   [[ " $ADVERTISING " == *" $runs "* ]] || die "a Docker set or DVITEST needs a runscaler in 03's ADVERTISING list (the release with daemon-mode dind's privileges and the slot pool), and this render is for sha256 ${runs:0:12}; nothing changed"
+fi
+if [ "$PROFILED" = 1 ]; then   # THE DOCKER SET with a capability list: a runscaler that can start that daemon
+  [[ " $NARROW_DIND " == *" $runs "* ]] || die "a Docker set with a capability list (EXTRA<n>_DIND_CAPS=CAP:...) needs a runscaler in 03's NARROW_DIND list (one that starts that daemon), and this render is for sha256 ${runs:0:12}: mark the set privileged first (README, \"A Docker set's daemon\"); nothing changed"
 fi
 if [ "$N_CONCURRENT" -lt "$SUM" ]; then   # THE EXTRA SETS (the header): below the sum only with an ADVERTISING runscaler
   [[ " $ADVERTISING " == *" $runs "* ]] || die "$src: CONCURRENT=$N_CONCURRENT is below the sum of the sets' max-runners ($SUM), and the runscaler this render is for (sha256 ${runs:0:12}) tells GitHub its max-runners whatever is free: jobs would wait here while another home is free; nothing changed"

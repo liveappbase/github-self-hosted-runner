@@ -48,10 +48,11 @@ SMALL_LABEL=linux-ci-small
 #EXTRA1_LABEL=linux-ci-pool
 # OPTIONAL (03-runscaler.sh, THE DOCKER SET): EXTRA<n>_DOCKER=yes gives that extra set's jobs a daemon of their own;
 # it needs EXTRA<n>_DIND_DIGEST (the daemon image's digest) and EXTRA<n>_DIND_CAPS (CAP:CAP... or privileged), and
-# pool.env's EXTRA<n>_DIND_CPU, EXTRA<n>_DIND_MEMORY and EXTRA<n>_DIND_PIDS.
+# pool.env's EXTRA<n>_DIND_CPU, EXTRA<n>_DIND_MEMORY and EXTRA<n>_DIND_PIDS. With a list, the daemon gets only these
+# capabilities: the list below is the narrowest measured for docker:29.9.0-dind (README, "A Docker set's daemon").
 #EXTRA1_DOCKER=yes
 #EXTRA1_DIND_DIGEST=sha256:<64 hex>
-#EXTRA1_DIND_CAPS=SYS_ADMIN:NET_ADMIN
+#EXTRA1_DIND_CAPS=CHOWN:DAC_OVERRIDE:FSETID:FOWNER:MKNOD:NET_RAW:SETGID:SETUID:SETFCAP:SETPCAP:NET_BIND_SERVICE:SYS_CHROOT:KILL:AUDIT_WRITE:SYS_ADMIN:NET_ADMIN
 # OPTIONAL (03-runscaler.sh, THE SLOTS): on or off renders runscaler's [slots] (the dvitest share); no line: none.
 #DVITEST=off
 # OPTIONAL (bin/budget-check, setup/d81-root): the MiB kept for the host beyond every slot (budget-check: concurrent x

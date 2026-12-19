@@ -136,7 +136,8 @@ class Text(unittest.TestCase):
             text = f.read()
         self.assertEqual(assignment(START, 'V095_SHA'), [])
         self.assertNotIn('V095', text)
-        self.assertNotIn('sha256sum', text)
+        self.assertEqual(text.count('sha256sum'), 1)                  # its one hash is the dind profile's (DIND_PROFILE_SHA)
+        self.assertEqual(text.count('sha256sum < "$PROFILE" |'), 1)
         self.assertEqual(len(assignment(S03, 'WAYBACK_BIN_SHA')), 1)
         self.assertNotEqual(assignment(S03, 'WAYBACK_BIN_SHA'), [V095])
 
