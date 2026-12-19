@@ -451,6 +451,17 @@ def live(c, keys, con, cpu, mem, n):
     print(f'     {len(rows)} CI containers read')
 
 
+def fit(c, s, n, total, reserve):
+    """the slot budget (the header): concurrent x the largest cpu <= N (nproc); concurrent x the largest memory +
+    RESERVE (MiB, a string) <= TOTAL (MemTotal MiB; None: not read, already RED); one construction (d81-root uses it)"""
+    con, _, cpu, mem = s
+    c.that(con * cpu <= n, f'cpu: {con} x {cpu} = {con * cpu} <= {n}', f'cpu: {con} x {cpu} = {con * cpu} > {n} (nproc)')
+    if total is not None and reserve.isdigit():
+        need = con * mem + int(reserve)
+        c.that(need <= total, f'memory: {con} x {mem} + {reserve} = {need} MiB <= {total} MiB',
+               f'memory: {con} x {mem} + {reserve} = {need} MiB > {total} MiB (MemTotal)')
+
+
 def main(argv):
     given = None
     if argv[:1] == ['--reserve']:
@@ -511,11 +522,7 @@ def main(argv):
         con, mx, cpu, mem = s
         print(f'     dvitest slot: {cpu} cpus, {mem} MiB')
         print(f'     dvtest slice: MemorySwapMax=0 MemoryMax={con * mem}M CPUQuota={n * 100}%')
-        c.that(con * cpu <= n, f'cpu: {con} x {cpu} = {con * cpu} <= {n}', f'cpu: {con} x {cpu} = {con * cpu} > {n} (nproc)')
-        if total is not None and reserve.isdigit():
-            need = con * mem + int(reserve)
-            c.that(need <= total, f'memory: {con} x {mem} + {reserve} = {need} MiB <= {total} MiB',
-                   f'memory: {con} x {mem} + {reserve} = {need} MiB > {total} MiB (MemTotal)')
+        fit(c, s, n, total, reserve)
         adv = runs in advertising
         if mx > con:
             c.that(adv, f'max-runners add up to {mx} > concurrent {con}: the runscaler (sha256 {runs[:12]}) advertises',

@@ -44,7 +44,7 @@ from unittest import mock
 
 from tests.hetzner import dvtlib
 from tests.hetzner.support import REPO
-from tests.hetzner.test_budget_check import SMALL as BC_SMALL, split_x
+from tests.hetzner.test_budget_check import SMALL as BC_SMALL, SET as SET_TEMPLATE, TOP as TOP_TEMPLATE, split_x
 
 SCRIPT = os.path.join(REPO, 'linux-docker', 'setup', 'd81-root')
 LD = os.path.join(REPO, 'linux-docker')
@@ -1215,6 +1215,341 @@ class RootRun(unittest.TestCase):
         os.symlink(self.p('ci-slots-real'), self.p('run/ci-slots'))
         self.undone(undo, 1)
         self.assertTrue(os.path.isfile(self.p('ci-slots-real/granted/r1')))      # its target is left as it is
+
+
+# -- THE DVITEST-ONLY CHANGE (`--dvitest-only`): a host whose lanes this public tree may not name (Hetzner's are
+# private): the new host config is today's bytes and exactly three added lines; the config agrees and fits the budget
+HZ_OLD = ('RUN_USER=ci-run\nRS_USER=ci-rs\nMAIN_SET=test-hz-main\nMAIN_LABEL=test-hz-main-label\n'
+          'SMALL_SET=test-hz-small\nSMALL_LABEL=test-hz-small-label\n')
+HZ_ADD = 'DVITEST=on\nHOST_RESERVE_MIB=3072\nDVTEST_USER=dvtest\n'
+HZ_NEW = HZ_OLD + HZ_ADD
+HZ_MEM = 15608          # Hetzner's MemTotal, MiB; nproc 8
+
+
+def hz_config(concurrent=2, cpu=4, memory=6144, main_max=2, small_max=2, slots=True, extra=''):
+    """Hetzner's config: two sets of the top [docker] slot (cpu, memory), [slots] for that slot (or none)"""
+    text = (TOP_TEMPLATE % dict(concurrent=concurrent)).replace('cpu = 8\n', 'cpu = %d\n' % cpu, 1) \
+        .replace('memory = 12288\n', 'memory = %d\n' % memory, 1) \
+        .replace('slot-cpus = 8', 'slot-cpus = %d' % cpu).replace('slot-memory-mib = 12288', 'slot-memory-mib = %d' % memory)
+    text += SET_TEMPLATE % ('test-hz-main', main_max) + extra + SET_TEMPLATE % ('test-hz-small', small_max)
+    if not slots:
+        a, b = text.split('\n[slots]\n')
+        text = a + '\n' + b.split('slot-memory-mib = %d\n' % memory, 1)[1]
+    return text
+
+
+class DvRender(Render):
+    """d81-root --dvitest-only, on a host of nproc 8 and MemTotal HZ_MEM (MEM) MiB"""
+
+    def __init__(self, test, old=HZ_OLD, new=HZ_NEW, config=None, nproc=8, mem=HZ_MEM, uids=None, **kw):
+        super().__init__(test, old=old, new=new, config=hz_config() if config is None else config, nproc=nproc,
+                         uids={'ci-rs': 1400, 'dvtest': 1500} if uids is None else uids, **kw)
+        for name, value in (('mem_total', lambda bc, c: mem),
+                            ('dropin', lambda bc, uid: os.path.join(self.root, 'etc/user-%d.slice.d.conf' % uid)),
+                            ('REAPER_CONF', os.path.join(self.root, 'etc/dvt-reaper.conf'))):
+            p = mock.patch.object(self.m, name, value, create=True)
+            p.start()
+            test.addCleanup(p.stop)
+
+    def installed(self, con=2, cpu=4, mem=6144, user='dvtest'):
+        """what root-change.sh writes for a slot of CPU cpus and MEM MiB: the slice drop-in and the reaper's config"""
+        self.write('etc/user-1500.slice.d.conf', '[Slice]\nMemorySwapMax=0\nMemoryMax=%dM\nCPUQuota=800%%\n'
+                   % (con * mem))
+        self.write('etc/dvt-reaper.conf', 'DVTEST_USER=%s\nDVTEST_UID=1500\nMAX_MIN=95\nUNCLAIMED_MIN=5\n'
+                   'SLOT_CPUS=%d\nSLOT_MEMORY_MIB=%d\n' % (user, cpu, mem))
+
+    def run(self, *extra):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = self.m.main(['--dvitest-only', os.path.join(self.root, 'new.conf'),
+                              os.path.join(self.root, 'config.toml'), self.out] + list(extra))
+        return rc, out.getvalue() + err.getvalue()
+
+    def texts(self, *extra):
+        rc, out = self.run(*extra)
+        self.test.assertEqual(rc, 0, out)
+        self.test.assertEqual(sorted(os.listdir(self.out)), ['root-change.sh', 'root-undo.sh'])
+        texts = []
+        for name in ('root-change.sh', 'root-undo.sh'):
+            with open(os.path.join(self.out, name), 'rb') as f:
+                data = f.read()
+            self.test.assertIn('%s sha256 %s' % (name, sha(data)), out)
+            self.test.assertIn(self.m.operator_line(os.path.join(self.out, name), sha(data), 'ci-rs'), out)
+            texts.append(data.decode('utf-8', 'surrogateescape'))
+        self.output = out
+        return texts
+
+    def check(self, cfg):
+        self.write('installed.toml', cfg)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = self.m.main(['--check', '--dvitest-only', os.path.join(self.root, 'installed.toml')])
+        return rc, out.getvalue() + err.getvalue()
+
+
+class DvitestOnly(unittest.TestCase):
+    """--dvitest-only: names no set or label; root installs nothing but the three dvitest lines"""
+
+    def refused(self, cases):
+        for name, kw in cases:
+            with self.subTest(name):
+                r = DvRender(self, **kw)
+                rc, out = r.run()
+                self.assertEqual(rc, 1, out)
+                self.assertIn('REFUSE', out)
+                self.assertEqual(os.listdir(r.out), [])
+
+    def test_control_it_renders_the_change_and_the_undo_only(self):
+        r = DvRender(self)
+        change, undo = r.texts()
+        self.assertEqual(heredocs(change)[next(k for k in heredocs(change) if k.startswith('END_HOST_CONF_'))],
+                         HZ_NEW)
+        self.assertEqual(heredocs(undo)[next(k for k in heredocs(undo) if k.startswith('END_HOST_CONF_'))], HZ_OLD)
+        slice_ = heredocs(change)[next(k for k in heredocs(change) if k.startswith('END_SLICE_'))]
+        self.assertEqual(slice_, '[Slice]\nMemorySwapMax=0\nMemoryMax=12288M\nCPUQuota=800%\n')
+        self.assertEqual(heredocs(change)[next(k for k in heredocs(change) if k.startswith('END_TMPFILES_'))], TMPFILES)
+        self.assertIn('dvitest slot: 4 cpus, 6144 MiB; reserve 3072 MiB', r.output)
+        self.assertNotIn('go-live', r.output)
+        told = r.output[r.output.index('The change turns dvitest on'):]
+        for name in ('test-hz-main', 'test-hz-small'):      # what the operator is told names no set or label
+            self.assertNotIn(name, told)
+        for text in (change, undo):
+            self.assertEqual(subprocess.run(['bash', '-n'], input=text, text=True).returncode, 0)
+
+    def test_the_undo_takes_only_the_host_config_of_before_or_after(self):
+        change, undo = DvRender(self).texts()
+        self.assertIn('case $(hc) in "$OLD"|"$NEW") ;;', undo)
+        self.assertIn('OLD=%s\nNEW=%s\n' % (sha(HZ_OLD), sha(HZ_NEW)), undo)
+        self.assertNotIn('"$LIVE"', undo)
+
+    def test_a_new_host_config_with_any_other_byte_changed_is_refused(self):
+        self.refused((('a set name', dict(new=HZ_NEW.replace('MAIN_SET=test-hz-main', 'MAIN_SET=test-hz-x'))),
+                      ('a label', dict(new=HZ_NEW.replace('SMALL_LABEL=test-hz-small-label', 'SMALL_LABEL=x'))),
+                      ('a comment', dict(new='# x\n' + HZ_NEW)),
+                      ('the three lines in another order',
+                       dict(new=HZ_OLD + 'HOST_RESERVE_MIB=3072\nDVITEST=on\nDVTEST_USER=dvtest\n')),
+                      ('a fourth line', dict(new=HZ_NEW + 'RS_HEALTH_PORT=1\n')),
+                      ('a line missing', dict(new=HZ_OLD + 'DVITEST=on\nHOST_RESERVE_MIB=3072\n')),
+                      ('the lines inside', dict(new=HZ_OLD.replace('SMALL_SET', HZ_ADD + 'SMALL_SET'))),
+                      ('no final newline', dict(new=HZ_NEW[:-1]))))
+
+    def test_today_s_host_config_with_no_final_newline(self):
+        r = DvRender(self, old=HZ_OLD[:-1], new=HZ_OLD + HZ_ADD)      # a newline added, then the three lines
+        change, undo = r.texts()
+        self.assertEqual(heredocs(undo)[next(k for k in heredocs(undo) if k.startswith('END_HOST_CONF_'))],
+                         HZ_OLD)     # the here-document's newline; `unpack ... 1` cuts it
+        self.assertIn('unpack HOST_CONF %s 1' % sha(HZ_OLD[:-1]), undo)
+        self.refused((('joined to the last line', dict(old=HZ_OLD[:-1], new=HZ_OLD[:-1] + HZ_ADD)),))
+
+    def test_dvitest_off_or_a_reserve_below_1024_is_refused(self):
+        self.refused((('DVITEST=off', dict(new=HZ_NEW.replace('DVITEST=on', 'DVITEST=off'),
+                                           config=hz_config().replace('dvitest = "on"', 'dvitest = "off"'))),
+                      ('reserve 1023', dict(new=HZ_NEW.replace('HOST_RESERVE_MIB=3072', 'HOST_RESERVE_MIB=1023'))),
+                      ('reserve 0', dict(new=HZ_NEW.replace('HOST_RESERVE_MIB=3072', 'HOST_RESERVE_MIB=0')))))
+        r = DvRender(self, new=HZ_NEW.replace('HOST_RESERVE_MIB=3072', 'HOST_RESERVE_MIB=1024'))     # control
+        self.assertEqual(r.run()[0], 0)
+
+    def test_today_s_host_config_already_with_dvitest_or_an_extra_set_is_refused(self):
+        for key in ('DVITEST=off\n', 'HOST_RESERVE_MIB=3072\n', 'DVTEST_USER=dvtest\n', 'EXTRA1_SET=test-hz-x\n'):
+            with self.subTest(key):
+                self.refused(((key, dict(old=HZ_OLD + key, new=HZ_OLD + key + HZ_ADD)),))
+        # the extra set also in the config (agree holds): only the dvitest-only rule refuses it
+        self.refused((('an extra set the config has', dict(old=HZ_OLD + 'EXTRA1_SET=test-hz-x\n',
+                                                            new=HZ_OLD + 'EXTRA1_SET=test-hz-x\n' + HZ_ADD,
+                                                            config=hz_config(extra=SET_TEMPLATE % ('test-hz-x', 1)))),))
+
+    def test_a_dvtest_user_that_is_another_account_is_refused(self):
+        self.refused((('RS_USER', dict(new=HZ_NEW.replace('DVTEST_USER=dvtest', 'DVTEST_USER=ci-rs'))),
+                      ('root', dict(new=HZ_NEW.replace('DVTEST_USER=dvtest', 'DVTEST_USER=root'))),
+                      ('uid 0', dict(uids={'ci-rs': 1400, 'dvtest': 0}))))
+
+    def test_a_config_that_is_not_the_host_config_s_is_refused(self):
+        self.refused((('a Docker set', dict(config=hz_config(extra='\n[scaleset.docker]\ndaemon-mode = "dind"\n'
+                                                                    'dind-cpu = 1\ndind-memory = 1024\n'))),
+                      ('another set', dict(config=hz_config().replace('test-hz-small', 'test-hz-y'))),
+                      ('no [slots]', dict(config=hz_config(slots=False))),
+                      ('[slots] dvitest off', dict(config=hz_config().replace('dvitest = "on"', 'dvitest = "off"'))),
+                      ('slot-memory-mib not the largest',
+                       dict(config=hz_config().replace('slot-memory-mib = 6144', 'slot-memory-mib = 4096')))))
+
+    def test_a_config_over_the_budget_is_refused(self):
+        self.refused((('cpu: 3 x 4 > 8', dict(config=hz_config(concurrent=3))),
+                      ('memory: 2 x 6144 + 4096 > 15608',
+                       dict(new=HZ_NEW.replace('HOST_RESERVE_MIB=3072', 'HOST_RESERVE_MIB=4096'))),
+                      ('memory: a smaller host', dict(mem=15000))))
+        rc, out = DvRender(self).run()      # control
+        self.assertEqual(rc, 0, out)
+        self.assertIn('cpu: 2 x 4 = 8 <= 8', out)
+        self.assertIn('memory: 2 x 6144 + 3072 = 15360 MiB <= 15608 MiB', out)
+
+    def test_the_two_modes_do_not_take_each_other_s_pairs(self):
+        r = DvRender(self, old=OLD, new=NEW, config=probe_x(), nproc=32, mem=124071)
+        rc, out = r.run()
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(os.listdir(r.out), [])
+        r = Render(self, old=HZ_OLD, new=HZ_NEW, config=hz_config(), nproc=8)
+        rc, out = r.run()
+        self.assertEqual(rc, 1, out)
+        self.assertIn('not the approved cutover', out)
+        self.assertEqual(os.listdir(r.out), [])
+
+    def test_it_starts_no_program_and_writes_only_its_two_files(self):
+        r = DvRender(self)
+        before = sorted(os.path.join(d, f) for d, _, fs in os.walk(r.root) for f in fs)
+        boom = mock.Mock(side_effect=AssertionError('a program was started'))
+        with mock.patch.object(subprocess, 'Popen', boom), mock.patch.object(os, 'system', boom), \
+                mock.patch.object(os, 'execv', boom), mock.patch.object(os, 'fork', boom):
+            rc, out = r.run()
+        self.assertEqual(rc, 0, out)
+        after = sorted(os.path.join(d, f) for d, _, fs in os.walk(r.root) for f in fs)
+        self.assertEqual(sorted(set(after) - set(before)),
+                         [os.path.join(r.out, n) for n in ('root-change.sh', 'root-undo.sh')])
+        boom.assert_not_called()
+
+    def test_check(self):
+        r = DvRender(self, old=HZ_NEW)
+        r.installed()
+        rc, out = r.check(hz_config())
+        self.assertEqual(rc, 0, out)
+        self.assertIn('GREEN', out)
+        # each case fires one rule only: the config agrees with the host config (budget-check's agree) and fits
+        for name, host, cfg in (('an extra set', HZ_NEW + 'EXTRA1_SET=test-hz-x\n', hz_config(extra=SET_TEMPLATE % ('test-hz-x', 1))),
+                                ('DVITEST off', HZ_NEW.replace('DVITEST=on', 'DVITEST=off'),
+                                 hz_config().replace('dvitest = "on"', 'dvitest = "off"')),
+                                ('no reserve', HZ_NEW.replace('HOST_RESERVE_MIB=3072\n', ''), hz_config()),
+                                ('reserve 1023', HZ_NEW.replace('=3072', '=1023'), hz_config()),
+                                ('reserve 03072', HZ_NEW.replace('=3072', '=03072'), hz_config()),
+                                ('no DVTEST_USER', HZ_NEW.replace('DVTEST_USER=dvtest\n', ''), hz_config()),
+                                ('over the budget', HZ_NEW, hz_config(concurrent=3)),     # installed() for 3 below
+                                ('not the host config\'s', HZ_NEW, hz_config().replace('test-hz-small', 'test-hz-y'))):
+            with self.subTest(name):
+                r.write('etc/host.conf', host)
+                r.installed(con=3 if name == 'over the budget' else 2)
+                rc, out = r.check(cfg)
+                self.assertEqual(rc, 1, out)
+                self.assertIn('RED', out)
+        r.installed()
+        r.write('etc/host.conf', HZ_NEW)
+        rc, out = r.check(hz_config())      # control: GREEN again
+        self.assertEqual(rc, 0, out)
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            rc = r.m.main(['--check', os.path.join(r.root, 'installed.toml')])     # the D81 rules: RED
+        self.assertEqual(rc, 1)
+
+    def test_check_reads_back_the_slot_root_installed(self):
+        """review r1, Opus P2-1: the render took the slot from the config it was given; a config installed later with
+        another slot leaves dvitest a slice and a reaper limit the broker does not count: RED"""
+        r = DvRender(self, old=HZ_NEW)
+        drop_red, reaper_red = r'(?m)^RED dvtest slice drop-in ', r'(?m)^RED .*dvt-reaper\.conf has '
+        r.installed(mem=4096)                          # control: what root wrote is that slot
+        rc, out = r.check(hz_config(memory=4096))
+        self.assertEqual(rc, 0, out)
+        self.assertNotRegex(out, drop_red)
+        self.assertNotRegex(out, reaper_red)
+        # review r1 code, Opus P2-2: only the drop-in's CONTENT is wrong (the reaper is right): its own RED line
+        r.installed(mem=6144)
+        r.write('etc/dvt-reaper.conf', 'DVTEST_USER=dvtest\nSLOT_CPUS=4\nSLOT_MEMORY_MIB=4096\n')
+        rc, out = r.check(hz_config(memory=4096))      # 03 real installed 2 x 4/4096 after a 6144 render
+        self.assertEqual(rc, 1, out)
+        self.assertRegex(out, drop_red)
+        self.assertNotRegex(out, reaper_red)
+        for name, kw in (('the reaper\'s slot', dict(mem=4096, cpu=2)), ('another dvtest user', dict(mem=4096, user='x'))):
+            with self.subTest(name):
+                r.installed(**kw)                      # the drop-in is right: only the reaper's line is RED
+                rc, out = r.check(hz_config(memory=4096))
+                self.assertEqual(rc, 1, out)
+                self.assertRegex(out, reaper_red)
+                self.assertNotRegex(out, drop_red)
+        r.installed(mem=4096)
+        os.unlink(os.path.join(r.root, 'etc/user-1500.slice.d.conf'))
+        rc, out = r.check(hz_config(memory=4096))      # no drop-in: the change has not run
+        self.assertEqual(rc, 1, out)
+        self.assertRegex(out, drop_red)
+        r2 = DvRender(self, old=HZ_NEW, uids={'ci-rs': 1400})
+        r2.installed()
+        rc, out = r2.check(hz_config())                # no dvtest user
+        self.assertEqual(rc, 1, out)
+        self.assertIn('the root change has not run', out)
+
+    def test_the_way_back_names_the_runscaler_steps_around_the_undo(self):
+        """review r1 code, Opus P2-1: the undo puts back a host config with no DVITEST while the installed config keeps
+        dvitest on, which runner-start refuses; the steps around it are named, in order, where the operator reads them"""
+        r = DvRender(self)
+        _, undo = r.texts()
+        stop, real, start = ('systemctl --user disable --now runscaler', 'bash ~/build/setup/03-runscaler.sh real',
+                             'systemctl --user enable --now runscaler')
+        tail = r.output[r.output.index('Only to go back'):]
+        self.assertLess(tail.index(stop), tail.index(r.m.operator_line(os.path.join(r.out, 'root-undo.sh'),
+                                                                        sha(undo.encode('utf-8', 'surrogateescape')),
+                                                                        'ci-rs')))
+        self.assertLess(tail.index('root-undo.sh'), tail.index(real))
+        self.assertLess(tail.index(real), tail.index(start))
+        done = [l for l in undo.splitlines() if l.startswith('echo "DONE')]
+        self.assertEqual(len(done), 1, undo)
+        self.assertIn(real, done[0])
+        self.assertLess(done[0].index(real), done[0].index(start))
+        _, d81_undo = Render(self).texts()               # control: the D81 way back is unchanged
+        self.assertNotIn(real, d81_undo)
+
+    def test_no_apparmor_profile_in_the_dvitest_only_change(self):
+        """review r2 code, Opus P3-1: the change says it changes nothing else; a profile is not part of it"""
+        r = DvRender(self)
+        rc, out = r.run('--apparmor', os.path.join(r.root, 'profile'))
+        self.assertEqual(rc, 2, out)
+        self.assertIn('usage', out)
+        self.assertEqual(os.listdir(r.out), [])
+        rc, out = r.run()                                 # control: the same render without it
+        self.assertEqual(rc, 0, out)
+
+    def test_the_check_reads_the_paths_the_change_writes(self):
+        """review r2 code, Opus P3-2: the tests point the check's reads at test files; the real paths it reads are the
+        ones root-change.sh puts (with $U for dvtest's uid)"""
+        change, _ = DvRender(self).texts()
+        real = dvtlib.load(SCRIPT, 'd81_root')            # a fresh copy: DvRender patches its own
+        puts = {l.split()[1].replace('$U', '1500') for l in change.splitlines() if l.startswith('put ')}
+        self.assertIn(real.dropin(real.budget(), 1500), puts)
+        self.assertIn(real.REAPER_CONF, puts)
+        self.assertNotIn('/etc/x', puts)                  # control: a path it does not write
+
+    def test_a_reserve_with_a_leading_zero_or_memtotal_unread_is_refused(self):
+        self.refused((('reserve 03072', dict(new=HZ_NEW.replace('=3072', '=03072'))),
+                      ('MemTotal not read', dict(mem=None))))
+
+
+@unittest.skipUnless(sys.platform.startswith('linux') and os.geteuid() == 0 and shutil.which('setpriv'),
+                     'executes the rendered root scripts: root on Linux (the container suite)')
+class DvitestOnlyRootRun(unittest.TestCase):
+    def setUp(self):
+        w = self.w = RootWorld(self)
+        self.p, self.put_host, self.host, self.run_script = w.p, w.put_host, w.host, w.run_script
+        self.put_host(HZ_OLD)
+
+    def test_the_change_and_the_way_back(self):
+        change, undo = DvRender(self).texts()
+        p = self.run_script(change)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(self.host(), HZ_NEW.encode())
+        with open(self.p('etc/dvt-reaper.conf')) as f:
+            self.assertEqual(f.read(), 'DVTEST_USER=dvtest\nDVTEST_UID=1500\nMAX_MIN=95\nUNCLAIMED_MIN=5\nSLOT_CPUS=4\n'
+                                       'SLOT_MEMORY_MIB=6144\n')
+        p = self.run_script(undo)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(self.host(), HZ_OLD.encode())
+
+    def test_the_undo_refuses_any_other_host_config(self):
+        change, undo = DvRender(self).texts()
+        self.assertEqual(self.run_script(change).returncode, 0)
+        for name, host in (('another edit', HZ_NEW + 'X=1\n'), ('the D81\'s', NEW)):
+            with self.subTest(name):
+                self.put_host(host)
+                p = self.run_script(undo)
+                self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+                self.assertIn('REFUSE', p.stderr)
+                self.assertEqual(self.host(), host.encode())
+        os.unlink(self.w.host_conf)       # review r1, Opus P3-1: no host config is not one of the two
+        p = self.run_script(undo)
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertFalse(os.path.lexists(self.w.host_conf))
 
 
 if __name__ == '__main__':
