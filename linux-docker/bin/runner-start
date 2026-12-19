@@ -21,8 +21,10 @@
 #     EXTRA<n>_DOCKER=yes (the gate set among them); in a set it marks, daemon-mode is not exactly "dind", dind-cpu,
 #     dind-memory or dind-pids-limit is not a whole number above 0, dind-image is not NAME@sha256:<64 hex>,
 #     dind-no-new-privileges is not true, or dind-capabilities (a list of CAP names, each once) and
-#     dind-seccomp-profile (02-d1.sh's profile, RS_USER's copy in ~/build/config: 03) are not both there, unless the host config marks the set privileged
-#     (EXTRA<n>_DIND_CAPS=privileged), and then both are absent;
+#     dind-seccomp-profile (the dind profile, DIND_PROFILE, RS_USER's copy in ~/build/config: 03) are not both there,
+#     unless the host config marks the set privileged (EXTRA<n>_DIND_CAPS=privileged), and then both are absent; with a
+#     set it does not mark privileged, that file is not a regular file whose sha256 is DIND_PROFILE_SHA (03's, the same
+#     value: ~/build changes with every release install, after 03 checked it);
 #   - THE SLOTS (03-runscaler.sh): a [slots] value other than the render's (socket /run/ci-slots/broker.sock, dvitest
 #     on or off, off-file RS_USER's ~/.config/runner/dvitest-off, lease-max-min 90, slot-cpus and slot-memory-mib whole
 #     numbers above 0), or one missing; [slots] without the host config's DVITEST line, none with one, or its dvitest
@@ -70,7 +72,10 @@ LOGF=/home/${RS_USER}/.config/runner/runner.log   # RUNSCALER'S LOG (the header)
 SOCK=/home/${RUN_USER}/run/docker.sock
 D1=unix://$SOCK
 PROFILE_DOCKER=29.9.0
-PROFILE=/home/${RS_USER}/build/config/seccomp-userns-min-v${PROFILE_DOCKER}.json   # 02-d1.sh's, RS_USER's own copy (03)
+# the dind daemon's profile (03's DIND_PROFILE and DIND_PROFILE_SHA, the same values), RS_USER's own copy
+DIND_PROFILE=seccomp-dind-v29.9.0.json
+DIND_PROFILE_SHA=aa9743c09d591700b812fe67f72c87ad982cd6df5d89234cc1301e75bf523ebb
+PROFILE=/home/${RS_USER}/build/config/$DIND_PROFILE
 declare -A hc=()   # THE DOCKER SET (the header): the sets the host config marks, and which of them are privileged
 while IFS= read -r l || [ -n "$l" ]; do
   if [[ $l =~ ^(EXTRA[1-9]_(SET|DOCKER|DIND_CAPS)|DVITEST)=(.*)$ ]]; then hc[${BASH_REMATCH[1]}]=${BASH_REMATCH[3]}; fi
@@ -91,6 +96,13 @@ case $mode in
   *) die "usage: runner-start run|validate [--staged]|delete NAME" ;;
 esac
 [ -r "$CONFIG" ] || die "no config: $CONFIG"
+for s in $DIND_SETS; do
+  [[ " $PRIV_SETS " == *" $s "* ]] && continue      # a set with a capability list: the profile runscaler opens
+  { [ -f "$PROFILE" ] && ! [ -L "$PROFILE" ]; } || die "the Docker set $s's seccomp profile $PROFILE is not a regular file"
+  [ "$(sha256sum < "$PROFILE" | cut -d' ' -f1)" = "$DIND_PROFILE_SHA" ] \
+    || die "the seccomp profile $PROFILE: its sha256 is not DIND_PROFILE_SHA ($DIND_PROFILE_SHA): ~/build changed after 03 rendered; run 03-runscaler.sh real"
+  break
+done
 case $CONFIG in *.toml) ;; *) die "the config's name must end in .toml (runscaler takes the config type from the extension): $CONFIG" ;; esac
 names=$(python3 - "$CONFIG" "$SOCK" runners "$LOGF" "$RS_USER" "$PROFILE" "$DIND_SETS" "$PRIV_SETS" "${hc[DVITEST]-}" 2>&1 <<'PY'
 import re, sys, tomllib

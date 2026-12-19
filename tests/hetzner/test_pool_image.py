@@ -71,15 +71,15 @@ class UpHoldsEverySet(unittest.TestCase):
                 EXTRA1_DIND_MEMORY=10240, EXTRA1_DIND_PIDS=16384)
 
     def rig(self):
-        from tests.hetzner.test_extra_sets import advertising, host
+        from tests.hetzner.test_dind_render import pinned
+        from tests.hetzner.test_extra_sets import host
         g = Rig.__new__(Rig)
         g.test = self
         g.p = p = Pool(self)
         p.docker['versions'] = {ref(OLD): OLDV + '\n', ref(NEW): '[RUNNER 2026-11-03 INFO] a log line\n%s\n' % V}
         p.curl['served'] = [OLD, NEW]
         host(p, self.DOCKER)
-        with open(os.path.join(p.build, 'setup', '03-runscaler.sh')) as f:
-            advertising(p, re.search(r'^BIN_SHA=([0-9a-f]{64})$', f.read(), re.M).group(1))
+        pinned(p)              # ADVERTISING and NARROW_DIND name the sandbox's pinned runscaler (a capability list)
         p.pool_env(**self.NUMS)
         three = lambda **o: {'scale_sets': [dict({'name': n, 'ready': True, 'idle': 0, 'busy': 0, 'metrics': {}}, **o)
                                             for n in ('linux-ci-main', 'linux-ci-docker', 'linux-ci-small')]}
