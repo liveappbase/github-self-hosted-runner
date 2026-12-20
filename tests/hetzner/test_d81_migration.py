@@ -6,15 +6,15 @@ inactive and disabled. Neither guard is weakened. So the order is:
   and runs today's host config (the same sets: the stage's compare holds); (2) `disable --now` (C3); (3) the root
   change installs the new host config (C4); (4) pool.env, then `03 real` (C5: the sets change while the unit is
   stopped and disabled); (5) `enable --now` (C6).
-- D4's go-live: `disable --now`; `runner-start delete` of the probe set, twice; root-live.sh (C1's render) gives the
-  Docker set its live name and label; `03 real`; budget-check; `enable --now`.
-- the way back, from C or from D4: (1) `disable --now`, then `runner-start delete` of each set config.toml names and
+- the go-live is no longer C1's (PLAN D retired root-live.sh): `d81-root --narrow`, then `--go-live` over the narrow
+  host config, each with its own root scripts and printed steps (test_d81_root: Narrow, GoLive, Steps, RootRun).
+- the way back, from C: (1) `disable --now`, then `runner-start delete` of each set config.toml names and
   today's does not (the sets after minus the sets before: the Docker set and liveapp-linux-d81-small), twice; (2) the
   root undo puts today's host config back; (3) pool.env as it was, then `03 real` on the pinned runscaler (today's sets
   need no ADVERTISING); (4) `enable --now`; (5) `pool-image.sh runscaler <the way-back version>` (the same sets again:
   its stage holds). No set is left registered that today's config does not name (each start registers its config's
   sets; a delete removes one).
-The root steps run C1's REAL render (d81-root: root-change.sh, root-live.sh, root-undo.sh) as root in a RootWorld
+The root steps run C1's REAL render (d81-root: root-change.sh, root-undo.sh) as root in a RootWorld
 whose host config is the Pool's, so the undo's guard is the one the operator runs (review r4, Codex P1).
 Each step's pair of binary and config is one runner-start starts, and the unit starts only at a person's enable.
 THE RELEASE IS A5's (review r2, Codex P1-1): 03's PINNED is the fork's tag, N.N.N-liveapp.N, and WAYBACK is v0.22.0,
@@ -23,7 +23,7 @@ Pins checks that the shipped 03 (a later release: it pins v0.23.0-liveapp.4) nam
 way back, with its real pins. The way back ends with the budget check of the
 restored host config, which has no HOST_RESERVE_MIB: `budget-check --reserve 16384` (review r2, Codex P2-10).
 Controls: the plan's first order (the binary step after the disable, or after the host config changed) is refused,
-nothing changed; the undo refuses a host config edited after the go-live; a pin A5 has not filled refuses 03 real; the budget check of the restored config without --reserve
+nothing changed; the undo refuses a host config edited after C4; a pin A5 has not filled refuses 03 real; the budget check of the restored config without --reserve
 is RED. Container cells (support.Pool; a fake clock)."""
 import contextlib
 import io
@@ -42,7 +42,6 @@ from tests.hetzner.test_extra_sets import advertising, host, sets
 from tests.hetzner.test_the_runscaler_step import WBDL, V2, rb, step, wb_download
 
 PROBE = 'liveapp-linux-d81-docker-probe'
-LIVE = ('liveapp-linux-d81-docker', 'liveapp-linux-docker')     # D4's go-live: the Docker set's name and label
 # the D81's lanes (the T2 plan, steps 8c and 15): today the gate and the pool (as the small lane's set); the cutover
 # (C1's approved one, d81-root's LANES) adds the small lane, moves the pool to an extra set, and adds the Docker probe
 TODAY = dict(MAIN_SET='liveapp-linux-d81-gate', MAIN_LABEL='liveapp-linux-gate', SMALL_SET='liveapp-linux-d81-pool',
@@ -149,7 +148,7 @@ class Rig:
         self.registered.discard(name)
 
     def render(self, new, cfg):
-        """C1: `d81-root NEW CFG OUT` (RS_USER = root, the Pool's) -> root-change.sh, root-live.sh and root-undo.sh,
+        """C1: `d81-root NEW CFG OUT` (RS_USER = root, the Pool's) -> root-change.sh and root-undo.sh,
         each run as the operator's line runs it: as root, here in a RootWorld whose host config is the Pool's"""
         self.scripts = render(self.p, new, cfg)
         self.world = RootWorld(self.test, users={'root': 0}, host_conf=self.p.path('host.conf'))
@@ -208,22 +207,8 @@ class Rig:
         self.enable_now()                                  # (5) C6
         self.test.assertEqual((rb(p), p.exe()), (self.fork, self.fork))
 
-    def go_live(self):
-        """D4: disable; the probe set deleted twice while config.toml names it; root-live.sh (C1's render); 03 real;
-        budget-check; enable"""
-        p = self.p
-        self.disable_now()
-        for _ in range(2):
-            self.delete(PROBE)
-        self.root('live')
-        self.test.assertEqual(self.host_now(), keys(self.new, EXTRA1_SET=LIVE[0], EXTRA1_LABEL=LIVE[1]))
-        self.ok(p.s03('real'))
-        rc, out = budget(p)
-        self.test.assertEqual(rc, 0, out)
-        self.enable_now()
-
     def way_back(self):
-        """the way back (PLAN 5) from C or D4: (1) disable; each set config.toml names and today's does not (the sets
+        """the way back (PLAN 5) from C: (1) disable; each set config.toml names and today's does not (the sets
         after minus the sets before) deleted twice while config.toml names it; (2) root-undo.sh; (3) pool.env as it
         was, 03 real, budget-check --reserve 16384; (4) enable; (5) the way-back runscaler -> the sets deleted"""
         p = self.p
@@ -265,28 +250,11 @@ class Order(unittest.TestCase):
         self.assertEqual(g.way_back(), [PROBE, 'liveapp-linux-d81-small'])
         self.assertEqual(g.deleted, [PROBE, PROBE, 'liveapp-linux-d81-small', 'liveapp-linux-d81-small'])
 
-    def test_forward_go_live_then_the_way_back_in_this_order(self):
-        """review r4, Codex P1: D4's go-live (root-live.sh, C1's render: a new set name and label), then the way back
-        THROUGH THE REAL UNDO, whose guard takes the go-live host config, to the enable and the way-back runscaler"""
+    def test_control_the_undo_refuses_a_host_config_edited_after_c4(self):
         g = Rig(self)
-        p = g.p
         g.forward()
-        g.go_live()
-        self.assertEqual(sets(p.config()), ['liveapp-linux-d81-gate', LIVE[0], 'liveapp-linux-d81-pool',
-                                            'liveapp-linux-d81-small'])
-        self.assertIn('labels = ["self-hosted", "%s"]' % LIVE[1], p.config())
-        self.assertEqual(g.way_back(), [LIVE[0], 'liveapp-linux-d81-small'])
-        self.assertEqual(g.deleted, [PROBE, PROBE, LIVE[0], LIVE[0], 'liveapp-linux-d81-small',
-                                       'liveapp-linux-d81-small'])
-        self.assertEqual(p.unit_now()['enabled'], True)
-
-    def test_control_the_undo_refuses_a_host_config_edited_after_the_go_live(self):
-        g = Rig(self)
-        p = g.p
-        g.forward()
-        g.go_live()
         g.disable_now()
-        edited = g.host_now().replace('EXTRA1_LABEL=%s\n' % LIVE[1], 'EXTRA1_LABEL=liveapp-linux-x\n')
+        edited = g.host_now().replace('EXTRA1_LABEL=%s\n' % PROBE, 'EXTRA1_LABEL=liveapp-linux-x\n')
         self.assertNotEqual(edited, g.host_now())
         g.host(edited)
         r = g.root('undo', rc=1)
@@ -370,7 +338,7 @@ class Order(unittest.TestCase):
 
 def render(p, new, cfg):
     """C1's `d81-root NEW CFG OUT` on the Pool: its host config; RS_USER = RUN_USER = root (Pool's), so euid and
-    uid_of answer RS_USER's uid, and DVTEST_USER has none yet -> {change, live, undo: the script's text}"""
+    uid_of answer RS_USER's uid, and DVTEST_USER has none yet -> {change, undo: the script's text}"""
     m = dvtlib.load(D81ROOT, 'd81_root_render')
     out = tempfile.mkdtemp(dir=p.root)
     log = io.StringIO()
@@ -381,7 +349,7 @@ def render(p, new, cfg):
     if rc != 0:
         raise AssertionError('d81-root: ' + log.getvalue())
     texts = {}
-    for n in ('change', 'live', 'undo'):
+    for n in ('change', 'undo'):
         with open(os.path.join(out, 'root-%s.sh' % n), 'rb') as f:
             texts[n] = f.read().decode('utf-8', 'surrogateescape')
     return texts

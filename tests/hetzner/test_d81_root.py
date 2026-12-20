@@ -1,7 +1,6 @@
-"""linux-docker/setup/d81-root (the D81 docker plan, C1): RS_USER renders the D81's one root change, its go-live and
-its undo, `d81-root NEW_HOST_CONF CONFIG OUT_DIR [--apparmor PROFILE]`, into OUT_DIR/root-change.sh,
-OUT_DIR/root-live.sh (D4: only the Docker set's name and label change; only over C4's host config) and
-OUT_DIR/root-undo.sh (from the host config before C4, after C4 or after D4, and no other),
+"""linux-docker/setup/d81-root (the D81 docker plan, C1): RS_USER renders the D81's one root change and its undo,
+`d81-root NEW_HOST_CONF CONFIG OUT_DIR [--apparmor PROFILE]`, into OUT_DIR/root-change.sh and OUT_DIR/root-undo.sh
+(from the host config before C4 or after C4, and no other; PLAN D retired C1's go-live: no root-live.sh),
 prints their sha256s and, for each, THE OPERATOR'S LINE: it refuses a script that is a symlink, a FIFO or over 1 MiB;
 RS_USER reads it (bounded) into a fresh folder only root can write; the sha256 of THAT copy must be the one shown; the
 line shows that copy, asks on the terminal, and runs that same copy only on `yes`.
@@ -23,7 +22,11 @@ line shows that copy, asks on the terminal, and runs that same copy only on `yes
   folder another user owns), then root removes the empty folder only when it is a folder and not a symlink; the
   canaries removed AS their users, the marker and the profile by root. A step that fails is reported and the later
   steps still run; the exit is 1 when any failed. dvtest, its slice and the reaper STAY.
-- The render runs as RS_USER (never root), starts no program, and writes only OUT_DIR's three files.
+- The render runs as RS_USER (never root), starts no program, and writes only OUT_DIR's two files.
+- PLAN D1 (Narrow, GoLive, Daemon): `--narrow` (C1's privileged Docker set gets the measured capability list and the
+  dind profile, under the probe label) and `--go-live` (over the narrow host config: the Docker set's name and label to
+  LIVE), each render and `--check`; the daemon shape and the Docker set's (name, label) are per-mode parameters of one
+  cutover(), so each --check is GREEN only on its own state. Both refuse unless ~/bin/runner is 03's BIN_SHA.
 Text cells and bash -n (portable); OperatorLineRun and RootRun EXECUTE the rendered lines and scripts as root
 in a temporary root (paths outside the here-documents moved into it), with substitutes for runuser (setpriv to the
 user's uid), id, useradd, loginctl, systemctl, systemd-tmpfiles and apparmor_parser: Linux as root only (the
@@ -61,10 +64,21 @@ NEW = ('RUN_USER=ci-run\nRS_USER=ci-rs\nMAIN_SET=liveapp-linux-d81-gate\nMAIN_LA
        'EXTRA1_SET=%s\nEXTRA1_LABEL=%s\nEXTRA1_DOCKER=yes\n' % (SMALL, PROBE, PROBE) +
        'EXTRA2_SET=liveapp-linux-d81-pool\nEXTRA2_LABEL=liveapp-linux\n'
              'HOST_RESERVE_MIB=16384\nDVITEST=on\nDVTEST_USER=dvtest\n')
-# D4's go-live (PLAN D4; review r4, Codex P1): the Docker set's new label is a new set name; C1 renders that host config
-# (NEW with only those two values changed) and root-live.sh puts it; the undo takes it back too
-LIVE = ('liveapp-linux-d81-docker', 'liveapp-linux-docker')
-NEW_LIVE = NEW.replace('EXTRA1_SET=%s\nEXTRA1_LABEL=%s\n' % (PROBE, PROBE), 'EXTRA1_SET=%s\nEXTRA1_LABEL=%s\n' % LIVE)
+# PLAN D (rev 6): C1's privileged Docker set goes narrow under the probe label (--narrow), then live (--go-live: a new
+# label is a new set name). The D81 never serves SUDO, the Studio's Docker label that allows sudo (docker codex).
+LIVE = ('liveapp-linux-d81-docker', 'liveapp-linux-docker-nosudo')
+SUDO = 'liveapp-linux-docker'
+with open(os.path.join(LD, 'host.conf.example')) as _f:
+    CAPS = re.search(r'(?m)^#EXTRA1_DIND_CAPS=(\S+)$', _f.read()).group(1)      # the measured list, read where it lives
+with open(os.path.join(LD, 'setup', '03-runscaler.sh')) as _f:
+    _S03 = _f.read()
+DIND_PROFILE = '/home/ci-rs/build/config/' + re.search(r'(?m)^DIND_PROFILE=(\S+)$', _S03).group(1)
+DIGEST = 'sha256:' + 'ab' * 32       # the host config's EXTRA1_DIND_DIGEST: a stand-in
+IMAGE = re.search(r'dind-image = "([^"%]*)%s"', _S03).group(1) + DIGEST      # the dind-image 03 renders for it
+NEW_PRIV = NEW.replace('EXTRA1_DOCKER=yes\n', 'EXTRA1_DOCKER=yes\nEXTRA1_DIND_DIGEST=%s\nEXTRA1_DIND_CAPS=privileged\n'
+                       % DIGEST)     # C1's, installed
+NARROW = NEW_PRIV.replace('EXTRA1_DIND_CAPS=privileged\n', 'EXTRA1_DIND_CAPS=%s\n' % CAPS)
+NARROW_LIVE = NARROW.replace('EXTRA1_SET=%s\nEXTRA1_LABEL=%s\n' % (PROBE, PROBE), 'EXTRA1_SET=%s\nEXTRA1_LABEL=%s\n' % LIVE)
 TMPFILES = 'd /run/ci-slots 2750 ci-rs dvtest -\nd /run/ci-slots/granted 0700 ci-rs ci-rs -\n'
 UIDS = {'ci-run': 1300, 'ci-rs': 1400, 'dvtest': 1500}
 
@@ -86,6 +100,22 @@ def probe_x(lanes=None, **kw):
     return text
 
 
+def narrow_x(lanes=None, caps=CAPS, profile=DIND_PROFILE, image=IMAGE, nnp='true', **kw):
+    """probe_x with the Docker set's daemon narrow, as 03 renders a host config's capability list, its dind-image and
+    dind-no-new-privileges (None: that key out)"""
+    text = probe_x(lanes, **kw)
+    add = ('' if caps is None else 'dind-capabilities = [%s]\n' % ', '.join('"%s"' % c for c in caps.split(':'))) + \
+          ('' if profile is None else 'dind-seccomp-profile = "%s"\n' % profile) + \
+          ('' if image is None else 'dind-image = "%s"\n' % image) + \
+          ('' if nnp is None else 'dind-no-new-privileges = %s\n' % nnp)
+    assert text.count('dind-pids-limit = 16384\n') == 1, text
+    return text.replace('dind-pids-limit = 16384\n', 'dind-pids-limit = 16384\n' + add)
+
+
+def live_x(lanes=None, **kw):
+    return narrow_x(dict({'liveapp-linux-docker': LIVE}, **(lanes or {})), **kw)
+
+
 def sha(b):
     return hashlib.sha256(b if isinstance(b, bytes) else b.encode()).hexdigest()
 
@@ -103,6 +133,32 @@ def strip_heredocs(text):
     for body in heredocs(text).values():
         text = text.replace(body, '')
     return text
+
+
+def tree(root):
+    """{path: its bytes, or None for a folder} of everything under ROOT"""
+    out = {}
+    for d, ds, fs in os.walk(root):
+        out.update((os.path.join(d, x), None) for x in ds)
+        for f in fs:
+            with open(os.path.join(d, f), 'rb') as h:
+                out[os.path.join(d, f)] = h.read()
+    return out
+
+
+def writes_only_its_two_files(test, r):
+    """review r1, Codex 9: R's render (no program started) leaves every path that was there, and its bytes, as they
+    were; the only new paths are the two scripts"""
+    before = tree(r.root)
+    boom = mock.Mock(side_effect=AssertionError('a program was started'))
+    with mock.patch.object(subprocess, 'Popen', boom), mock.patch.object(os, 'system', boom), \
+            mock.patch.object(os, 'execv', boom), mock.patch.object(os, 'fork', boom):
+        rc, out = r.run()
+    test.assertEqual(rc, 0, out)
+    after = tree(r.root)
+    test.assertEqual({k: after.get(k, 'gone') for k in before}, before)
+    test.assertEqual(sorted(set(after) - set(before)), [os.path.join(r.out, n) for n in ('root-change.sh', 'root-undo.sh')])
+    boom.assert_not_called()
 
 
 class Render:
@@ -141,21 +197,18 @@ class Render:
             change = f.read()
         with open(os.path.join(self.out, 'root-undo.sh'), 'rb') as f:
             undo = f.read()
-        with open(os.path.join(self.out, 'root-live.sh'), 'rb') as f:
-            live = f.read()
+        self.test.assertEqual(sorted(os.listdir(self.out)), ['root-change.sh', 'root-undo.sh'])   # no root-live.sh
         self.test.assertIn('root-change.sh sha256 %s' % sha(change), out)
         self.test.assertIn('root-undo.sh sha256 %s' % sha(undo), out)
-        self.test.assertIn('root-live.sh sha256 %s' % sha(live), out)
         self.output = out
-        self.live = live.decode('utf-8', 'surrogateescape')
         return change.decode('utf-8', 'surrogateescape'), undo.decode('utf-8', 'surrogateescape')
 
-    def check(self, cfg):
-        """`d81-root --check` of CFG (written as installed.toml) against this render's /etc host config: (rc, output)"""
+    def check(self, cfg, *mode):
+        """`d81-root --check [MODE] CFG` (CFG written as installed.toml) against this render's /etc host config"""
         self.write('installed.toml', cfg)
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            rc = self.m.main(['--check', os.path.join(self.root, 'installed.toml')])
+            rc = self.m.main(['--check'] + list(mode) + [os.path.join(self.root, 'installed.toml')])
         return rc, out.getvalue() + err.getvalue()
 
 
@@ -290,12 +343,12 @@ class Undo(unittest.TestCase):
         self.change, self.undo = self.r.texts()
 
     def test_the_host_config_back_byte_for_byte(self):
-        """from the host config before, after C4 (the probe) or after D4 (root-live.sh): review r4, Codex P1"""
-        self.assertIn('OLD=%s\nNEW=%s\nLIVE=%s\n' % (sha(OLD), sha(NEW), sha(NEW_LIVE)), self.undo)
+        """from the host config before or after C4 (the probe), and no other: the go-live is no longer C1's (PLAN D1d)"""
+        self.assertIn('OLD=%s\nNEW=%s\n' % (sha(OLD), sha(NEW)), self.undo)
+        self.assertNotIn('LIVE', self.undo)
         self.assertIn(OLD, heredocs(self.undo).values())
-        self.assertIn('case $(hc) in "$OLD"|"$NEW"|"$LIVE") ;; *) echo "REFUSE /etc/liveapp-ci/host.conf is not the '
-                      'one before the change, after it, or after the go-live: nothing changed" >&2; exit 1 ;; esac\n',
-                      self.undo)
+        self.assertIn('case $(hc) in "$OLD"|"$NEW") ;; *) echo "REFUSE /etc/liveapp-ci/host.conf is not the one before '
+                      'the change or after it: nothing changed" >&2; exit 1 ;; esac\n', self.undo)
         self.assertIn('unpack HOST_CONF %s 0 ' % sha(OLD), self.undo)
         self.assertIn('\nput /etc/liveapp-ci/host.conf 0644 HOST_CONF || fail', self.undo)
 
@@ -324,50 +377,19 @@ class Undo(unittest.TestCase):
             self.assertNotIn(gone, self.undo)
 
 
-class Live(unittest.TestCase):
-    """root-live.sh, D4's go-live (review r4, Codex P1): C1 renders it with the others; it puts the host config of the
-    go-live, NEW with only the Docker set's EXTRA<n>_SET and EXTRA<n>_LABEL changed to liveapp-linux-d81-docker and
-    liveapp-linux-docker (a new label is a new set name), byte for byte, and only over NEW (or itself: a second run).
-    The change refuses it (C4 runs once); the undo takes it back."""
+class Retired(unittest.TestCase):
+    """PLAN D1d (review r1, Opus P2-5): C1's privileged go-live is no longer the approved change: the default render
+    writes no root-live.sh and prints no go-live line; the go-live is --go-live, over the narrow host config only"""
 
-    def setUp(self):
-        self.r = Render(self)
-        self.change, self.undo = self.r.texts()
-        self.live = self.r.live
-
-    def test_it_parses_as_bash_and_refuses_unless_root(self):
-        p = subprocess.run(['bash', '-n', os.path.join(self.r.out, 'root-live.sh')], capture_output=True, text=True)
-        self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertTrue(self.live.startswith('#!/bin/bash\nset -euo pipefail\n'), self.live[:80])
-        self.assertIn('[ "$(id -u)" = 0 ] || { echo "REFUSE run as root', self.live)
-
-    def test_the_go_live_host_config_is_the_new_one_with_the_docker_set_s_name_and_label_only(self):
-        self.assertEqual(list(heredocs(self.live).values()), [NEW_LIVE])
-        self.assertIn('unpack HOST_CONF %s 0 ' % sha(NEW_LIVE), self.live)
-        self.assertIn('NEW=%s\nLIVE=%s\n' % (sha(NEW), sha(NEW_LIVE)), self.live)
-        self.assertIn('case $(hc) in "$NEW"|"$LIVE") ;; *) echo "REFUSE /etc/liveapp-ci/host.conf is not the one C4 '
-                      'installed (sha256 $NEW): nothing changed" >&2; exit 1 ;; esac\n', self.live)
-        self.assertIn('\nput /etc/liveapp-ci/host.conf 0644 HOST_CONF\n', self.live)
-        for gone in ('useradd', 'canary', 'systemctl', 'runuser', 'apparmor', 'rmdir /run/ci-slots'):
-            self.assertNotIn(gone, strip_heredocs(self.live), gone)
-
-    def test_the_change_does_not_take_the_go_live_host_config(self):
-        self.assertIn('case $(hc) in "$OLD"|"$NEW") ;;', self.change)
-        self.assertNotIn('"$LIVE"', self.change)
-
-    def test_an_odd_new_host_config_keeps_its_other_bytes(self):
-        """a comment with a CR and no final newline: only the two values change"""
-        odd = '# from another editor\r\n' + NEW.rstrip('\n')
-        r = Render(self, new=odd)
-        r.texts()
-        want = odd.replace('EXTRA1_SET=%s\nEXTRA1_LABEL=%s\n' % (PROBE, PROBE), 'EXTRA1_SET=%s\nEXTRA1_LABEL=%s\n' % LIVE)
-        self.assertNotEqual(want, odd)
-        self.assertIn('unpack HOST_CONF %s 1 ' % sha(want), r.live)
-
-    def test_the_operator_line_is_printed_for_it(self):
-        self.assertIn(self.r.m.operator_line(os.path.join(self.r.out, 'root-live.sh'),
-                                             sha(self.live.encode('utf-8', 'surrogateescape')), 'ci-rs'), self.r.output)
-        self.assertIn('Only at D4', self.r.output)
+    def test_the_default_render_writes_no_go_live(self):
+        r = Render(self)
+        change, undo = r.texts()
+        self.assertFalse(os.path.lexists(os.path.join(r.out, 'root-live.sh')))
+        self.assertNotIn('root-live.sh', r.output)
+        self.assertNotIn('Only at D4', r.output)
+        self.assertNotRegex(r.output, re.escape(LIVE[0]) + '(?!-probe)')
+        self.assertNotIn(LIVE[1], r.output)
+        self.assertNotIn('"$LIVE"', change + undo)
 
 
 class Refuse(unittest.TestCase):
@@ -430,18 +452,8 @@ class Refuse(unittest.TestCase):
         self.refused((('no cpu', dict(config=probe_x().replace('cpu = 8\n', '', 1))),
                       ('dind-cpu 0', dict(config=probe_x().replace('dind-cpu = 6\n', 'dind-cpu = 0\n')))))
 
-    def test_it_starts_no_program_and_writes_only_its_three_files(self):
-        r = Render(self)
-        before = sorted(os.path.join(d, f) for d, _, fs in os.walk(r.root) for f in fs)
-        boom = mock.Mock(side_effect=AssertionError('a program was started'))
-        with mock.patch.object(subprocess, 'Popen', boom), mock.patch.object(os, 'system', boom), \
-                mock.patch.object(os, 'execv', boom), mock.patch.object(os, 'fork', boom):
-            rc, out = r.run()
-        self.assertEqual(rc, 0, out)
-        after = sorted(os.path.join(d, f) for d, _, fs in os.walk(r.root) for f in fs)
-        self.assertEqual(sorted(set(after) - set(before)),
-                         [os.path.join(r.out, n) for n in ('root-change.sh', 'root-live.sh', 'root-undo.sh')])
-        boom.assert_not_called()
+    def test_it_starts_no_program_and_writes_only_its_two_files(self):
+        writes_only_its_two_files(self, Render(self))
 
 
 class Cutover(unittest.TestCase):
@@ -572,7 +584,7 @@ class Cutover(unittest.TestCase):
                 r = Render(self, new=new, config=cfg)
                 rc, out = r.run()
                 self.assertEqual(rc, 0, out)
-                self.assertEqual(sorted(os.listdir(r.out)), ['root-change.sh', 'root-live.sh', 'root-undo.sh'])
+                self.assertEqual(sorted(os.listdir(r.out)), ['root-change.sh', 'root-undo.sh'])
                 rc, out = Render(self, old=new).check(cfg)
                 self.assertEqual(rc, 0, out)
                 self.assertIn('GREEN', out)
@@ -596,6 +608,8 @@ class Cutover(unittest.TestCase):
                 ('the pool\'s label', small('liveapp-linux', 'liveapp-linux')),
                 ('the probe\'s label', small(PROBE, PROBE)),
                 ('the go-live label', small(LIVE[1], LIVE[1])),
+                ('the Studio\'s sudo label', small(SUDO, SUDO)),
+                ('the Studio\'s sudo label in upper case', small(SUDO.upper(), SUDO.upper())),
                 ('self-hosted', small('self-hosted', 'self-hosted')),
                 ('its own set name', small('liveapp-linux-d81-small', 'liveapp-linux-d81-small')),
                 ('the gate\'s set name', small('liveapp-linux-d81-gate', 'liveapp-linux-d81-gate')),
@@ -646,6 +660,541 @@ class Cutover(unittest.TestCase):
         r.write('installed.toml', probe_x())
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(r.m.main(['--check', os.path.join(r.root, 'installed.toml')]), 1)
+
+
+BIN4 = b'runscaler v0.23.0-liveapp.4: a stand-in\n'      # 03's BIN_SHA in these cells (bin_pin)
+BIN3 = b'runscaler v0.23.0-liveapp.3: a stand-in\n'
+SLICE_X = '[Slice]\nMemorySwapMax=0\nMemoryMax=49152M\nCPUQuota=3200%\n'
+REAPER_X = 'DVTEST_USER=dvtest\nDVTEST_UID=1500\nMAX_MIN=95\nUNCLAIMED_MIN=5\nSLOT_CPUS=8\nSLOT_MEMORY_MIB=12288\n'
+STOP, REAL, START = ('systemctl --user disable --now runscaler', 'bash ~/build/setup/03-runscaler.sh real',
+                     'systemctl --user enable --now runscaler')
+CHECK = 'python3 -I ~/build/setup/d81-root --check%s ~/.config/runner/config.toml'
+
+
+class NRender(Render):
+    """d81-root --narrow or --go-live (MODE): /etc's host config OLD (default: the state the mode starts from),
+    RS_USER's ~/bin/runner BINARY (03's BIN_SHA here is BIN4's), and root's dvtest slice drop-in and reaper config
+    where --check reads them (installed())"""
+
+    def __init__(self, test, mode='--narrow', old=None, new=None, config=None, binary=BIN4, uids=None, **kw):
+        live = mode == '--go-live'
+        super().__init__(test, old=(NARROW if live else NEW_PRIV) if old is None else old,
+                         new=(NARROW_LIVE if live else NARROW) if new is None else new,
+                         config=(live_x() if live else narrow_x()) if config is None else config,
+                         uids={'ci-rs': 1400, 'ci-run': 1300, 'dvtest': 1500} if uids is None else uids, **kw)
+        self.mode = mode
+        if binary is not None:
+            self.write('home/ci-rs/bin/runner', binary)
+        for name, value in (('runner_bin', lambda bc, rs: os.path.join(self.root, 'home', rs, 'bin', 'runner')),
+                            ('bin_pin', lambda bc: sha(BIN4)),
+                            ('dropin', lambda bc, uid: os.path.join(self.root, 'etc/user-%d.slice.d.conf' % uid)),
+                            ('REAPER_CONF', os.path.join(self.root, 'etc/dvt-reaper.conf'))):
+            p = mock.patch.object(self.m, name, value, create=True)
+            p.start()
+            test.addCleanup(p.stop)
+
+    def installed(self, slice_=SLICE_X, reaper=REAPER_X):
+        self.write('etc/user-1500.slice.d.conf', slice_)
+        self.write('etc/dvt-reaper.conf', reaper)
+
+    def run(self, *extra):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = self.m.main([self.mode, os.path.join(self.root, 'new.conf'), os.path.join(self.root, 'config.toml'),
+                              self.out] + list(extra))
+        return rc, out.getvalue() + err.getvalue()
+
+    def texts(self, *extra):
+        change, undo = super().texts(*extra)
+        for name, text in (('root-change.sh', change), ('root-undo.sh', undo)):
+            self.line = self.m.operator_line(os.path.join(self.out, name), sha(text.encode('utf-8', 'surrogateescape')),
+                                             'ci-rs')
+            self.test.assertIn(self.line, self.output)
+        return change, undo
+
+
+def host_doc(text):
+    """the HOST_CONF here-document of a rendered script"""
+    return heredocs(text)[next(k for k in heredocs(text) if k.startswith('END_HOST_CONF_'))]
+
+
+class Daemon(unittest.TestCase):
+    """The measured capability list and the dind profile have ONE home each: host.conf.example's EXTRA1_DIND_CAPS
+    line and 03-runscaler.sh's DIND_PROFILE and PROFILE lines; d81-root reads them there (no second copy)"""
+
+    def test_the_list_and_the_profile_are_read_where_they_live(self):
+        m = Render(self).m
+        caps, profile = m.narrow_daemon('ci-rs')
+        self.assertEqual(caps, CAPS.split(':'))
+        self.assertEqual(len(caps), 16)
+        self.assertEqual(len(set(caps)), 16)
+        self.assertEqual(profile, DIND_PROFILE)
+        self.assertTrue(os.path.isfile(os.path.join(LD, 'config', os.path.basename(profile))))
+        self.assertEqual(m.narrow_daemon('ci-s2')[1], DIND_PROFILE.replace('ci-rs', 'ci-s2'))
+
+    def test_no_second_copy_in_d81_root(self):
+        with open(SCRIPT) as f:
+            text = f.read()
+        self.assertNotIn('SYS_CHROOT', text)
+        self.assertNotIn(os.path.basename(DIND_PROFILE), text)
+        self.assertNotIn('docker@', text)
+
+    def test_the_dind_image_is_03_s_form(self):
+        """review r1, Codex 3: the dind-image is read from 03's own render line (one copy): none, or two, REFUSE"""
+        m = Render(self).m
+        self.assertEqual(m.dind_image(DIGEST), IMAGE)
+        t = tempfile.mkdtemp(prefix='d81tree-')
+        self.addCleanup(shutil.rmtree, t, True)
+        os.mkdir(os.path.join(t, 'setup'))
+        line = re.search(r'(?m)^.*dind-image = "[^"]*%s".*\n', _S03).group(0)
+        for name, text, ok in (('control', _S03, True), ('no line', _S03.replace(line, ''), False),
+                               ('two lines', _S03 + line, False)):
+            with self.subTest(name):
+                with open(os.path.join(t, 'setup', '03-runscaler.sh'), 'w') as f:
+                    f.write(text)
+                with mock.patch.object(m, 'LD', t):
+                    if ok:
+                        self.assertEqual(m.dind_image(DIGEST), IMAGE)
+                    else:
+                        self.assertRaises(m.Refuse, m.dind_image, DIGEST)
+
+    def test_a_tree_where_either_is_not_one_line_refuses(self):
+        """no home, or two: REFUSE (the render then writes nothing); control: the shipped files"""
+        m = Render(self).m
+        t = tempfile.mkdtemp(prefix='d81tree-')
+        self.addCleanup(shutil.rmtree, t, True)
+        os.mkdir(os.path.join(t, 'setup'))
+        with open(os.path.join(LD, 'host.conf.example')) as f:
+            ex = f.read()
+        with open(os.path.join(LD, 'setup', '03-runscaler.sh')) as f:
+            s03 = f.read()
+        caps_line = '#EXTRA1_DIND_CAPS=%s\n' % CAPS
+        for name, (e, s3, ok) in (('control', (ex, s03, True)), ('no list', (ex.replace(caps_line, ''), s03, False)),
+                                  ('two lists', (ex + caps_line, s03, False)),
+                                  ('no DIND_PROFILE', (ex, re.sub(r'(?m)^DIND_PROFILE=.*\n', '', s03), False)),
+                                  ('no PROFILE line', (ex, re.sub(r'(?m)^ *PROFILE=/.*\n', '', s03), False))):
+            with self.subTest(name):
+                for rel, text in (('host.conf.example', e), ('setup/03-runscaler.sh', s3)):
+                    with open(os.path.join(t, rel), 'w') as f:
+                        f.write(text)
+                with mock.patch.object(m, 'LD', t):
+                    if ok:
+                        self.assertEqual(m.narrow_daemon('ci-rs'), (CAPS.split(':'), DIND_PROFILE))
+                    else:
+                        self.assertRaises(m.Refuse, m.narrow_daemon, 'ci-rs')
+
+    def test_the_bin_pin_is_03_s_bin_sha(self):
+        m = Render(self).m
+        with open(os.path.join(LD, 'setup', '03-runscaler.sh')) as f:
+            pin = re.search(r'(?m)^BIN_SHA=([0-9a-f]{64})$', f.read()).group(1)
+        self.assertEqual(m.bin_pin(m.budget()), pin)
+        self.assertEqual(m.runner_bin(m.budget(), 'ci-rs'), '/home/ci-rs/bin/runner')
+
+
+class Narrow(unittest.TestCase):
+    """--narrow NEW CONFIG OUT_DIR (PLAN D1a): NEW is /etc's host config (C1's, privileged) with ONLY the Docker set's
+    EXTRA<n>_DIND_CAPS=privileged set to the measured list; CONFIG is C1's split X under the probe label with that list
+    and the dind profile. root-change.sh puts the host config only, over today's bytes or its own; root-undo.sh puts
+    today's bytes back, from the narrow bytes only."""
+
+    def refused(self, cases, why='REFUSE'):
+        for name, kw in cases:
+            with self.subTest(name):
+                r = NRender(self, **kw)
+                rc, out = r.run()
+                self.assertEqual(rc, 1, out)
+                self.assertIn(why, out)
+                self.assertEqual(os.listdir(r.out), [])
+
+    def test_control_it_renders_the_change_and_the_undo(self):
+        r = NRender(self)
+        change, undo = r.texts()
+        self.assertEqual(host_doc(change), NARROW)
+        self.assertEqual(host_doc(undo), NEW_PRIV)
+        self.assertEqual(len(heredocs(change)), 1)
+        self.assertEqual(len(heredocs(undo)), 1)
+        self.assertIn('OLD=%s\nNEW=%s\n' % (sha(NEW_PRIV), sha(NARROW)), change)
+        self.assertIn('\ncase $(hc) in "$OLD"|"$NEW") ;; *)', change)
+        self.assertIn('\ncase $(hc) in "$NEW") ;; *)', undo)
+        for text in (change, undo):
+            self.assertTrue(text.startswith('#!/bin/bash\nset -euo pipefail\n'), text[:80])
+            self.assertIn('\nput /etc/liveapp-ci/host.conf 0644 HOST_CONF\n', text)
+            for gone in ('useradd', 'canary', 'systemctl', 'runuser', 'apparmor', 'ci-slots', 'dvt-reaper', '"$LIVE"'):
+                self.assertNotIn(gone, strip_heredocs(text), gone)
+            self.assertEqual(subprocess.run(['bash', '-n'], input=text, text=True).returncode, 0)
+
+    def test_it_starts_no_program_and_writes_only_its_two_files(self):
+        for mode in ('--narrow', '--go-live'):
+            with self.subTest(mode):
+                r = NRender(self, mode)
+                r.installed()
+                writes_only_its_two_files(self, r)
+
+    def test_each_script_refuses_unless_root(self):
+        """review r1, Opus P3-1 (the deleted Live cell's invariant): each narrow and go-live script refuses unless root,
+        before it reads the host config"""
+        for mode in ('--narrow', '--go-live'):
+            for text in NRender(self, mode).texts():
+                with self.subTest(mode=mode, script=text[:60]):
+                    self.assertIn('[ "$(id -u)" = 0 ] || { echo "REFUSE run as root', text)
+                    self.assertLess(text.index('[ "$(id -u)" = 0 ]'), text.index('case $(hc)'))
+
+    def test_an_odd_host_config_keeps_its_other_bytes(self):
+        odd = '# from another editor\r\n' + NEW_PRIV.rstrip('\n')
+        r = NRender(self, old=odd, new=odd.replace('EXTRA1_DIND_CAPS=privileged', 'EXTRA1_DIND_CAPS=' + CAPS))
+        change, undo = r.texts()
+        self.assertIn('unpack HOST_CONF %s 1 ' % sha(odd), undo)
+
+    def test_another_byte_changed_is_refused(self):
+        self.refused((('a comment added', dict(new='# x\n' + NARROW)),
+                      ('another value too', dict(new=NARROW.replace('HOST_RESERVE_MIB=16384', 'HOST_RESERVE_MIB=16385'))),
+                      ('the line moved', dict(new=NARROW.replace('EXTRA1_DIND_CAPS=%s\n' % CAPS, '') +
+                                              'EXTRA1_DIND_CAPS=%s\n' % CAPS)),
+                      ('/etc already narrow (a second render)', dict(old=NARROW)),
+                      ('/etc with no privileged line', dict(old=NEW, new=NEW))), why='nothing rendered')
+
+    def test_caps_not_exactly_the_list_are_refused(self):
+        caps = CAPS.split(':')
+        for name, other in (('one dropped', ':'.join(caps[:-1])), ('one added', CAPS + ':SYS_PTRACE'),
+                            ('another order', ':'.join([caps[1], caps[0]] + caps[2:])), ('privileged', 'privileged')):
+            with self.subTest(name):
+                new = NEW_PRIV.replace('EXTRA1_DIND_CAPS=privileged', 'EXTRA1_DIND_CAPS=' + other)
+                self.refused(((name + ', in both', dict(new=new, config=narrow_x(caps=other if ':' in other else None,
+                                                                                 profile=None if ':' not in other
+                                                                                 else DIND_PROFILE))),
+                              (name + ', in the config only', dict(config=narrow_x(caps=other if ':' in other else None)))))
+
+    def test_a_config_daemon_that_is_not_the_list_and_the_profile_is_refused(self):
+        self.refused((('no profile', dict(config=narrow_x(profile=None))),
+                      ('another profile', dict(config=narrow_x(profile='/home/ci-rs/build/config/seccomp-userns-min-v29.9.0.json'))),
+                      ('privileged (C1\'s config)', dict(config=probe_x())),
+                      ('the list on the pool set too', dict(config=narrow_x().replace(
+                          '[scaleset.docker]\ncpu = 4\nmemory = 4096\n',
+                          '[scaleset.docker]\ncpu = 4\nmemory = 4096\ndind-capabilities = ["CHOWN"]\n'))),
+                      ('no-new-privileges false', dict(config=narrow_x(nnp='false'))),
+                      ('another image', dict(config=narrow_x(image=IMAGE.replace('ab', 'cd'))))),
+                     why='approved')
+
+    def test_a_second_docker_set_is_refused(self):
+        new = NARROW.replace('EXTRA2_LABEL=liveapp-linux\n', 'EXTRA2_LABEL=liveapp-linux\nEXTRA2_DOCKER=yes\n'
+                             'EXTRA2_DIND_CAPS=privileged\n')
+        old = NEW_PRIV.replace('EXTRA2_LABEL=liveapp-linux\n', 'EXTRA2_LABEL=liveapp-linux\nEXTRA2_DOCKER=yes\n'
+                               'EXTRA2_DIND_CAPS=privileged\n')
+        cfg = narrow_x().replace('[scaleset.docker]\ncpu = 4\nmemory = 4096\n', '[scaleset.docker]\ncpu = 2\nmemory = 2048\n'
+                                 'daemon-mode = "dind"\ndind-cpu = 6\ndind-memory = 10240\n')
+        self.refused((('two Docker sets', dict(old=old, new=new, config=cfg)),))
+
+    def test_a_name_or_label_that_is_not_the_probe_is_refused(self):
+        self.refused((('the go-live name and label', dict(
+            new=NARROW_LIVE, config=live_x())),
+                      ('the Studio\'s sudo label', dict(
+                          new=NARROW.replace('EXTRA1_LABEL=%s' % PROBE, 'EXTRA1_LABEL=%s' % SUDO),
+                          config=narrow_x({'liveapp-linux-docker': (PROBE, SUDO)})))))
+
+    def test_a_config_lane_or_size_off_is_refused(self):
+        self.refused((('the pool max 3', dict(config=narrow_x(pool_max=3))),
+                      ('the gate 7 cpus', dict(config=narrow_x().replace('cpu = 8\n', 'cpu = 7\n', 1))),
+                      ('slot-cpus 7', dict(config=narrow_x().replace('slot-cpus = 8', 'slot-cpus = 7'))),
+                      ('the daemon 5 cpus', dict(config=narrow_x().replace('dind-cpu = 6', 'dind-cpu = 5'))),
+                      ('a gate label', dict(config=narrow_x({'liveapp-linux-gate': ('liveapp-linux-d81-gate', 'x')})))))
+
+    def test_the_binary_must_be_03_s_bin_sha(self):
+        """review r1, Opus P2-3: 03 real refuses a list for a runscaler not in NARROW_DIND; a .3 ~/bin/runner would
+        strand the host after the root line"""
+        self.refused((('the .3 binary', dict(binary=BIN3)), ('no binary', dict(binary=None))))
+        rc, out = NRender(self).run()       # control
+        self.assertEqual(rc, 0, out)
+        r = NRender(self, binary=BIN3)
+        rc, out = r.run()
+        self.assertIn('~/bin/runner', out.replace(os.path.join(r.root, 'home', 'ci-rs', 'bin', 'runner'), '~/bin/runner'))
+
+    def test_no_apparmor_profile(self):
+        r = NRender(self)
+        rc, out = r.run('--apparmor', os.path.join(r.root, 'profile'))
+        self.assertEqual(rc, 2, out)
+        self.assertEqual(os.listdir(r.out), [])
+
+    def test_the_studio_s_sudo_label_is_never_the_small_lane_s(self):
+        """review r3, Opus P3-1: the D81 never serves liveapp-linux-docker, in every mode"""
+        for label in (SUDO, SUDO.upper(), 'test-lane-small-2'):
+            with self.subTest(label):
+                r = NRender(self, old=NEW_PRIV.replace('SMALL_LABEL=%s' % SMALL, 'SMALL_LABEL=' + label),
+                            new=NARROW.replace('SMALL_LABEL=%s' % SMALL, 'SMALL_LABEL=' + label),
+                            config=narrow_x({BC_SMALL: ('liveapp-linux-d81-small', label)}))
+                rc, out = r.run()
+                self.assertEqual(rc, 0 if label == 'test-lane-small-2' else 1, out)
+
+
+class GoLive(unittest.TestCase):
+    """--go-live NEW CONFIG OUT_DIR (PLAN D1b): only over the NARROW host config (/etc passes the narrow rules); NEW is
+    it with only the Docker set's EXTRA<n>_SET and EXTRA<n>_LABEL set to LIVE (a new label is a new set name), byte for
+    byte; CONFIG is split X with the Docker set LIVE and the list. root-change.sh over the narrow bytes or its own;
+    root-undo.sh from the narrow-live bytes only, back to narrow."""
+
+    def refused(self, cases, why='REFUSE'):
+        for name, kw in cases:
+            with self.subTest(name):
+                r = NRender(self, '--go-live', **kw)
+                rc, out = r.run()
+                self.assertEqual(rc, 1, out)
+                self.assertIn(why, out)
+                self.assertEqual(os.listdir(r.out), [])
+
+    def test_control_it_renders_the_change_and_the_undo(self):
+        r = NRender(self, '--go-live')
+        change, undo = r.texts()
+        self.assertEqual(host_doc(change), NARROW_LIVE)
+        self.assertEqual(host_doc(undo), NARROW)
+        self.assertIn('OLD=%s\nNEW=%s\n' % (sha(NARROW), sha(NARROW_LIVE)), change)
+        self.assertIn('\ncase $(hc) in "$OLD"|"$NEW") ;; *)', change)
+        self.assertIn('\ncase $(hc) in "$NEW") ;; *)', undo)
+        for text in (change, undo):
+            for gone in ('useradd', 'canary', 'systemctl', 'runuser', 'apparmor', 'ci-slots', 'dvt-reaper'):
+                self.assertNotIn(gone, strip_heredocs(text), gone)
+            self.assertEqual(subprocess.run(['bash', '-n'], input=text, text=True).returncode, 0)
+
+    def test_an_odd_host_config_keeps_its_other_bytes(self):
+        odd = '# from another editor\r\n' + NARROW.rstrip('\n')
+        want = odd.replace('EXTRA1_SET=%s\nEXTRA1_LABEL=%s\n' % (PROBE, PROBE), 'EXTRA1_SET=%s\nEXTRA1_LABEL=%s\n' % LIVE)
+        r = NRender(self, '--go-live', old=odd, new=want)
+        change, undo = r.texts()
+        self.assertIn('unpack HOST_CONF %s 1 ' % sha(want), change)
+
+    def test_a_privileged_etc_is_refused_and_named(self):
+        """review r2, Opus P2-c: /etc still privileged (D2 skipped, or after its way back) and a list CONFIG: refused,
+        and the refusal names /etc's host config (the guard of its own)"""
+        priv_live = NEW_PRIV.replace('EXTRA1_SET=%s\nEXTRA1_LABEL=%s\n' % (PROBE, PROBE),
+                                     'EXTRA1_SET=%s\nEXTRA1_LABEL=%s\n' % LIVE)
+        self.refused((('privileged /etc, a list config', dict(old=NEW_PRIV, new=priv_live)),
+                      ('privileged /etc, its NEW the narrow-live', dict(old=NEW_PRIV))),
+                     why='etc/host.conf is not the narrow change')
+        self.refused((('C1\'s /etc with no DIND_CAPS', dict(old=NEW, new=NEW.replace(
+            'EXTRA1_SET=%s\nEXTRA1_LABEL=%s\n' % (PROBE, PROBE), 'EXTRA1_SET=%s\nEXTRA1_LABEL=%s\n' % LIVE))),),
+                     why='is not the narrow change')
+
+    def test_another_byte_changed_is_refused(self):
+        self.refused((('a comment added', dict(new='# x\n' + NARROW_LIVE)),
+                      ('the caps too', dict(new=NARROW_LIVE.replace('EXTRA1_DIND_CAPS=' + CAPS,
+                                                                    'EXTRA1_DIND_CAPS=privileged'))),
+                      ('/etc already live (a second render)', dict(old=NARROW_LIVE))), why='nothing rendered')
+
+    def test_a_name_or_label_that_is_not_live_is_refused(self):
+        def docker(name, label):
+            return dict(new=NARROW.replace('EXTRA1_SET=%s\nEXTRA1_LABEL=%s\n' % (PROBE, PROBE),
+                                           'EXTRA1_SET=%s\nEXTRA1_LABEL=%s\n' % (name, label)),
+                        config=live_x({'liveapp-linux-docker': (name, label)}))
+        self.refused((('the Studio\'s sudo label', docker(LIVE[0], SUDO)),
+                      ('the Studio\'s set name', docker(SUDO, LIVE[1])),
+                      ('the probe label kept', docker(LIVE[0], PROBE)),
+                      ('another name', docker('liveapp-linux-d81-docker-2', LIVE[1])),
+                      ('the config only', dict(config=live_x({'liveapp-linux-docker': (LIVE[0], SUDO)})))))
+
+    def test_a_config_that_is_not_the_list_is_refused(self):
+        self.refused((('privileged', dict(config=live_x(caps=None, profile=None))),
+                      ('one cap dropped', dict(config=live_x(caps=CAPS.rsplit(':', 1)[0]))),
+                      ('no profile', dict(config=live_x(profile=None))),
+                      ('no-new-privileges false', dict(config=live_x(nnp='false'))),
+                      ('another image', dict(config=live_x(image=IMAGE.replace('ab', 'cd'))))), why='approved')
+
+    def test_a_config_lane_or_size_off_is_refused(self):
+        self.refused((('the small max 2', dict(config=live_x(small_max=2))),
+                      ('concurrent 3', dict(config=live_x(concurrent=3)))), why='approved')
+
+    def test_the_binary_must_be_03_s_bin_sha(self):
+        self.refused((('the .3 binary', dict(binary=BIN3)),))
+        rc, out = NRender(self, '--go-live').run()       # control
+        self.assertEqual(rc, 0, out)
+
+    def test_the_studio_s_sudo_label_is_never_the_small_lane_s(self):
+        for label in (SUDO, SUDO.upper(), 'test-lane-small-2'):
+            with self.subTest(label):
+                r = NRender(self, '--go-live', old=NARROW.replace('SMALL_LABEL=%s' % SMALL, 'SMALL_LABEL=' + label),
+                            new=NARROW_LIVE.replace('SMALL_LABEL=%s' % SMALL, 'SMALL_LABEL=' + label),
+                            config=live_x({BC_SMALL: ('liveapp-linux-d81-small', label)}))
+                rc, out = r.run()
+                self.assertEqual(rc, 0 if label == 'test-lane-small-2' else 1, out)
+
+
+class Checks(unittest.TestCase):
+    """PLAN D1a (review r2, Opus P2-b): each --check is GREEN only on its own state and RED on the other two: plain
+    (C1's privileged probe), --narrow (the list under the probe label), --go-live (the list under LIVE); --narrow and
+    --go-live also read back root's slice drop-in and the reaper's config"""
+    STATES = {'privileged': (NEW_PRIV, probe_x()), 'narrow': (NARROW, narrow_x()), 'live': (NARROW_LIVE, live_x())}
+
+    def test_each_check_is_green_only_on_its_own_state(self):
+        for mode, green in (((), 'privileged'), (('--narrow',), 'narrow'), (('--go-live',), 'live')):
+            for state, (host, cfg) in self.STATES.items():
+                with self.subTest(mode=mode, state=state):
+                    r = NRender(self, old=host)
+                    r.installed()
+                    rc, out = r.check(cfg, *mode)
+                    self.assertEqual(rc, 0 if state == green else 1, out)
+                    self.assertIn('GREEN' if state == green else 'RED', out)
+
+    def test_a_host_config_whose_daemon_is_not_the_config_s_is_red(self):
+        """each half of the daemon rule on its own: the host config's EXTRA<n>_DIND_CAPS against a config that is the
+        mode's (03 real renders from /etc, so they part only by hand)"""
+        caps = CAPS.rsplit(':', 1)[0]
+        for mode, host, cfg in (((), NARROW, probe_x()),
+                                (('--narrow',), NEW_PRIV, narrow_x()),
+                                (('--narrow',), NARROW.replace(CAPS, caps), narrow_x()),
+                                (('--go-live',), NARROW_LIVE.replace(CAPS, 'privileged'), live_x())):
+            with self.subTest(mode=mode, host=host[-60:]):
+                r = NRender(self, old=host)
+                r.installed()
+                rc, out = r.check(cfg, *mode)
+                self.assertEqual(rc, 1, out)
+                self.assertIn('DIND_CAPS', out)
+
+    def test_the_docker_set_s_image_and_no_new_privileges_are_03_s(self):
+        """review r1, Codex 3: the Docker set's resolved daemon also has dind-no-new-privileges = true and the dind-image
+        03 renders from the host config's EXTRA<n>_DIND_DIGEST; each wrong value on its own is RED"""
+        other = 'sha256:' + 'cd' * 32
+        for mode, host, cfg_of in (('--narrow', NARROW, narrow_x), ('--go-live', NARROW_LIVE, live_x)):
+            for name, host_, kw, want in (
+                    ('control', host, {}, 0),
+                    ('no-new-privileges false', host, dict(nnp='false'), 1),
+                    ('no-new-privileges 1', host, dict(nnp='1'), 1),
+                    ('no no-new-privileges', host, dict(nnp=None), 1),
+                    ('another image', host, dict(image=IMAGE.replace(DIGEST, other)), 1),
+                    ('a tag', host, dict(image='docker:29-dind'), 1),
+                    ('no image', host, dict(image=None), 1),
+                    ('the host config\'s digest another', host.replace(DIGEST, other), {}, 1),
+                    ('no digest and no image', host.replace('EXTRA1_DIND_DIGEST=%s\n' % DIGEST, ''), dict(image=None), 1)):
+                with self.subTest(mode=mode, case=name):
+                    r = NRender(self, old=host_)
+                    r.installed()
+                    rc, out = r.check(cfg_of(**kw), mode)
+                    self.assertEqual(rc, want, out)
+                    self.assertEqual('dind-image, dind-no-new-privileges' in out, want == 1, out)
+
+    def test_cutover_s_own_guards_on_a_host_config_and_config_that_agree(self):
+        """review r1, Codex 7: the host config and the config agree (budget-check's agree holds; a --check has no byte
+        comparison) but carry two Docker sets, another Docker set name or another label: cutover()'s own guard names it"""
+        for mode, host, cfg_of, (name, label) in (('--narrow', NARROW, narrow_x, (PROBE, PROBE)),
+                                                  ('--go-live', NARROW_LIVE, live_x, LIVE)):
+            cfg = cfg_of()
+            table = re.search(r'\[scaleset\.docker\]\ncpu = 2\n.*?dind-no-new-privileges = true\n', cfg, re.S).group(0)
+            two = (host.replace('EXTRA2_LABEL=liveapp-linux\n', 'EXTRA2_LABEL=liveapp-linux\nEXTRA2_DOCKER=yes\n'
+                                'EXTRA2_DIND_DIGEST=%s\nEXTRA2_DIND_CAPS=%s\n' % (DIGEST, CAPS)),
+                   cfg.replace('[scaleset.docker]\ncpu = 4\nmemory = 4096\n', table))
+            for case, (host_, cfg_), why in (
+                    ('control', (host, cfg), None),
+                    ('two Docker sets', two, 'want one Docker set and one other extra set'),
+                    ('another Docker set name', (host.replace('EXTRA1_SET=%s\n' % name, 'EXTRA1_SET=test-docker-2\n'),
+                                                 cfg_of({'liveapp-linux-docker': ('test-docker-2', label)})),
+                     'EXTRA1_SET=test-docker-2, want %s ' % name),
+                    ('another Docker label', (host.replace('EXTRA1_LABEL=%s\n' % label, 'EXTRA1_LABEL=test-docker-l\n'),
+                                              cfg_of({'liveapp-linux-docker': (name, 'test-docker-l')})),
+                     'EXTRA1_LABEL=test-docker-l, want %s ' % label)):
+                with self.subTest(mode=mode, case=case):
+                    self.assertNotEqual(cfg_, None)
+                    r = NRender(self, old=host_)
+                    r.installed()
+                    rc, out = r.check(cfg_, mode)
+                    self.assertIn('OK   the sets are the host config\'s', out)
+                    self.assertEqual(rc, 0 if why is None else 1, out)
+                    if why is not None:
+                        self.assertIn(why, out)
+
+    def test_an_extra_key_with_no_set_is_red(self):
+        """review r1, Codex 2: 03 real refuses an EXTRA<n>_* key with no EXTRA<n>_SET; cutover() counts only the extras
+        with a set, so it names such a key itself, in every mode"""
+        for mode, host, cfg in (((), NEW_PRIV, probe_x()), (('--narrow',), NARROW, narrow_x()),
+                                (('--go-live',), NARROW_LIVE, live_x())):
+            for key, n in (('', None), ('EXTRA3_DOCKER=yes', 3), ('EXTRA3_LABEL=x', 3), ('EXTRA9_DIND_CAPS=privileged', 9)):
+                with self.subTest(mode=mode, key=key):
+                    r = NRender(self, old=host + (key + '\n' if key else ''))
+                    r.installed()
+                    rc, out = r.check(cfg, *mode)
+                    self.assertEqual(rc, 1 if key else 0, out)
+                    if key:
+                        self.assertIn('%s: no EXTRA%d_SET' % (key.split('=')[0], n), out)
+
+    def test_a_render_refuses_an_extra_key_with_no_set(self):
+        for mode, old, new in (('plain', OLD, NEW), ('--narrow', NEW_PRIV, NARROW), ('--go-live', NARROW, NARROW_LIVE)):
+            for key in ('', 'EXTRA3_LABEL=x\n', 'EXTRA3_DOCKER=yes\n'):
+                with self.subTest(mode=mode, key=key):
+                    r = Render(self, old=old, new=new + key) if mode == 'plain' else \
+                        NRender(self, mode, old=old + key, new=new + key)
+                    rc, out = r.run()
+                    self.assertEqual(rc, 1 if key else 0, out)
+                    if key:
+                        self.assertEqual(os.listdir(r.out), [])
+                    if key == 'EXTRA3_LABEL=x\n':
+                        self.assertIn('EXTRA3_LABEL: no EXTRA3_SET', out)
+
+    def test_plain_check_keeps_c1_s_state_with_no_caps_line(self):
+        rc, out = Render(self, old=NEW).check(probe_x())
+        self.assertEqual(rc, 0, out)
+
+    def test_the_narrow_checks_read_back_what_root_installed(self):
+        for mode, (host, cfg) in (('--narrow', self.STATES['narrow']), ('--go-live', self.STATES['live'])):
+            for name, kw, want in (('control', {}, 0),
+                                   ('another slice', dict(slice_=SLICE_X.replace('49152M', '40960M')), 1),
+                                   ('another reaper slot', dict(reaper=REAPER_X.replace('SLOT_CPUS=8', 'SLOT_CPUS=6')), 1)):
+                with self.subTest(mode=mode, case=name):
+                    r = NRender(self, old=host)
+                    r.installed(**kw)
+                    rc, out = r.check(cfg, mode)
+                    self.assertEqual(rc, want, out)
+
+    def test_a_check_refuses_another_user(self):
+        r = NRender(self, old=NARROW, euid=0)
+        r.installed()
+        rc, out = r.check(narrow_x(), '--narrow')
+        self.assertEqual(rc, 1, out)
+        self.assertIn('REFUSE', out)
+
+
+class Steps(unittest.TestCase):
+    """PLAN D1c (review r2, Opus P3-1): each render prints the operator's steps, the way in and the way back, in this
+    order: the window's latch; stop; the delete of the set the configs name now (twice-safe) ONLY when the change
+    renames it; the root line; 03 real; the mode's --check; start; the read-back"""
+
+    def order(self, text, marks):
+        at = [text.index(m) for m in marks]
+        self.assertEqual(at, sorted(at), list(zip(marks, at)))
+
+    def ways(self, mode):
+        r = NRender(self, mode)
+        change, undo = r.texts()
+        line = {n: r.m.operator_line(os.path.join(r.out, n), sha(t.encode('utf-8', 'surrogateescape')), 'ci-rs')
+                for n, t in (('root-change.sh', change), ('root-undo.sh', undo))}
+        out = r.output
+        i, b = out.index('The way in'), out.index('The way back')
+        self.assertLess(i, b)
+        return out[i:b], out[b:], line
+
+    def test_narrow(self):
+        way_in, way_back, line = self.ways('--narrow')
+        self.order(way_in, ('watchdog latch NONE', STOP, line['root-change.sh'], REAL, CHECK % ' --narrow', START,
+                            'Read back', '`Scale set reused`', PROBE))
+        self.order(way_back, ('watchdog latch NONE', STOP, line['root-undo.sh'], REAL, CHECK % '', START,
+                              'Read back', '`Scale set reused`', PROBE))
+        self.assertNotIn('runner-start delete', way_in + way_back)
+        self.assertNotIn(line['root-undo.sh'], way_in)
+        self.assertNotIn(line['root-change.sh'], way_back)
+
+    def test_go_live(self):
+        way_in, way_back, line = self.ways('--go-live')
+        delete = '~/bin/runner-start delete %s, twice'
+        self.order(way_in, ('watchdog latch NONE', STOP, delete % PROBE, '`Deleted runner scale set`',
+                            '`No runner scale set named', line['root-change.sh'], REAL, CHECK % ' --go-live', START,
+                            'Read back', '`Scale set created`', 'GitHub lists %s with' % LIVE[0], LIVE[1]))
+        self.assertIn('no set %s' % PROBE, way_in)
+        self.assertIn('the Studio\'s Docker set still lists %s and %s.' % (SUDO, LIVE[1]),
+                      way_in[way_in.index('Read back'):])
+        self.order(way_back, ('watchdog latch NONE', STOP, delete % LIVE[0], '`Deleted runner scale set`',
+                              line['root-undo.sh'], REAL, CHECK % ' --narrow', START, 'Read back',
+                              '`Scale set created`', PROBE))
+        self.assertIn('no set %s' % LIVE[0], way_back)
+        self.assertNotIn(delete % LIVE[0], way_in)
+        self.assertNotIn(delete % PROBE, way_back)
+
+    def test_the_way_back_past_the_cutover_is_named(self):
+        way_in, way_back, line = self.ways('--go-live')
+        self.order(way_back, ('the narrow render\'s root-undo.sh', 'C1\'s root-undo.sh'))
 
 
 LINE_RUNUSER = """#!/bin/sh
@@ -1172,23 +1721,57 @@ class RootRun(unittest.TestCase):
         self.assertIn('UNDO INCOMPLETE', p.stderr)
         self.assertTrue(os.path.isdir(os.path.join(g, 'sub')))
 
-    def test_the_way_back_from_the_go_live(self):
-        """review r4, Codex P1: C4's change, D4's go-live, then the undo: today's host config, byte for byte"""
-        r = Render(self)
+    def test_the_way_in_and_back_through_every_change(self):
+        """PLAN D: C1's change, the narrow change, the go-live (each twice: a re-run), then their undos in reverse order
+        (the way back past the cutover): today's host config, byte for byte"""
+        r = Render(self, new=NEW_PRIV)
         change, undo = r.texts()
-        for text, want in ((change, NEW), (r.live, NEW_LIVE), (r.live, NEW_LIVE)):     # the go-live twice: a re-run
+        narrow, narrow_undo = NRender(self).texts()
+        live, live_undo = NRender(self, '--go-live').texts()
+        for text, want in ((change, NEW_PRIV), (narrow, NARROW), (narrow, NARROW), (live, NARROW_LIVE),
+                           (live, NARROW_LIVE), (live_undo, NARROW), (narrow_undo, NEW_PRIV)):
             p = self.run_script(text)
             self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
             self.assertEqual(self.host(), want.encode())
         self.undone(undo, 0)
 
-    def test_the_go_live_refuses_any_host_config_but_c4_s(self):
-        r = Render(self)
-        change, undo = r.texts()
-        for name, host in (('today\'s (no C4)', OLD), ('C4\'s with another edit', NEW + 'X=1\n')):
+    def test_a_tampered_host_payload_changes_nothing(self):
+        """review r1, Codex 8: from the host config each narrow and go-live script accepts, a host payload with one
+        byte changed is refused by its sha256, and the host config stays; control: the untouched script then runs"""
+        narrow, narrow_undo = NRender(self).texts()
+        live, live_undo = NRender(self, '--go-live').texts()
+        for name, text, host in (('the narrow change', narrow, NEW_PRIV), ('the narrow undo', narrow_undo, NARROW),
+                                 ('the go-live change', live, NARROW), ('the go-live undo', live_undo, NARROW_LIVE)):
+            with self.subTest(name):
+                body = host_doc(text)
+                bad = text.replace(body, body.replace('HOST_RESERVE_MIB=16384', 'HOST_RESERVE_MIB=16385'), 1)
+                self.assertEqual(strip_heredocs(bad), strip_heredocs(text))
+                self.assertNotEqual(bad, text)
+                self.put_host(host)
+                p = self.run_script(bad)
+                self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+                self.assertIn('REFUSE the embedded HOST_CONF', p.stderr)
+                self.assertEqual(self.host(), host.encode())
+                self.assertEqual(os.listdir(self.p('run')), [])
+                p = self.run_script(text)
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                self.assertNotEqual(self.host(), host.encode())
+
+    def test_the_narrow_and_go_live_scripts_take_only_their_host_configs(self):
+        narrow, narrow_undo = NRender(self).texts()
+        live, live_undo = NRender(self, '--go-live').texts()
+        for name, text, host in (('the narrow change over today\'s', narrow, OLD),
+                                 ('the narrow change over the go-live', narrow, NARROW_LIVE),
+                                 ('the narrow change over another edit', narrow, NEW_PRIV + 'X=1\n'),
+                                 ('the narrow undo a second time', narrow_undo, NEW_PRIV),
+                                 ('the narrow undo over the go-live', narrow_undo, NARROW_LIVE),
+                                 ('the go-live over C1\'s privileged', live, NEW_PRIV),
+                                 ('the go-live over another edit', live, NARROW + 'X=1\n'),
+                                 ('the go-live undo a second time', live_undo, NARROW),
+                                 ('the go-live undo over another edit', live_undo, NARROW_LIVE + 'X=1\n')):
             with self.subTest(name):
                 self.put_host(host)
-                p = self.run_script(r.live)
+                p = self.run_script(text)
                 self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
                 self.assertIn('REFUSE', p.stderr)
                 self.assertEqual(self.host(), host.encode())
@@ -1197,9 +1780,10 @@ class RootRun(unittest.TestCase):
         r = Render(self)
         change, undo = r.texts()
         self.assertEqual(self.run_script(change).returncode, 0)
-        for name, host in (('the go-live with another edit', NEW_LIVE + 'X=1\n'),
-                           ('another Docker label', NEW_LIVE.replace('EXTRA1_LABEL=liveapp-linux-docker',
-                                                                     'EXTRA1_LABEL=liveapp-linux-x'))):
+        for name, host in (('C4\'s with another edit', NEW + 'X=1\n'),
+                           ('C1\'s retired go-live', NEW.replace('EXTRA1_SET=%s\nEXTRA1_LABEL=%s\n' % (PROBE, PROBE),
+                                                                  'EXTRA1_SET=liveapp-linux-d81-docker\n'
+                                                                  'EXTRA1_LABEL=liveapp-linux-docker\n'))):
             with self.subTest(name):
                 self.put_host(host)
                 p = self.run_script(undo)
@@ -1394,17 +1978,7 @@ class DvitestOnly(unittest.TestCase):
         self.assertEqual(os.listdir(r.out), [])
 
     def test_it_starts_no_program_and_writes_only_its_two_files(self):
-        r = DvRender(self)
-        before = sorted(os.path.join(d, f) for d, _, fs in os.walk(r.root) for f in fs)
-        boom = mock.Mock(side_effect=AssertionError('a program was started'))
-        with mock.patch.object(subprocess, 'Popen', boom), mock.patch.object(os, 'system', boom), \
-                mock.patch.object(os, 'execv', boom), mock.patch.object(os, 'fork', boom):
-            rc, out = r.run()
-        self.assertEqual(rc, 0, out)
-        after = sorted(os.path.join(d, f) for d, _, fs in os.walk(r.root) for f in fs)
-        self.assertEqual(sorted(set(after) - set(before)),
-                         [os.path.join(r.out, n) for n in ('root-change.sh', 'root-undo.sh')])
-        boom.assert_not_called()
+        writes_only_its_two_files(self, DvRender(self))
 
     def test_check(self):
         r = DvRender(self, old=HZ_NEW)
