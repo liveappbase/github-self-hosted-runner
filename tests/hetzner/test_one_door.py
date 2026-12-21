@@ -286,6 +286,10 @@ READS = [
      "--live: RS_USER's config.toml against the installed ~/bin/runner, and the live limits."),
     ('bin/budget-check', 'with open(f\'{HOMES}/{keys["RS_USER"]}/bin/runner\', \'rb\') as f:'),
     ('bin/budget-check', "raise Refuse(f'~/bin/runner cannot be read ({e.strerror})')"),
+    ('setup/d81-root',             # --narrow and --go-live render only for the pinned runscaler: its sha256, read
+     "return f'{bc.HOMES}/{rs}/bin/runner'"),
+    ('setup/d81-root',
+     "raise Refuse(f'~/bin/runner ({path}, sha256 {got[:12]}) is not the runscaler this release pins (03-runscaler.sh\\'s '"),
 ]
 
 
