@@ -11,13 +11,16 @@ scripts with only their pin lines rewritten (HOST_CONF, RR_API/RR_DL/RR_SRC, 03'
 PINS, runner-updater's PATH): Sandbox.pin_lines_only finds any other difference, and a planted one is found.
 """
 import importlib
+import json
 import os
 import re
+import subprocess
+import tempfile
 import time
 import unittest
 from unittest import mock
 
-from tests.hetzner import support
+from tests.hetzner import support, tokenlib
 from tests.hetzner.support import Pool, Sandbox, contained, digest, needs_container, verdict
 
 
@@ -113,6 +116,39 @@ class Copies(unittest.TestCase):
 
 
 @needs_container
+class RunscalerSubstitutes(unittest.TestCase):
+    """The pool's substitute for runscaler and the token cells' tap in front of it answer a config whose name does not
+    end in .toml as runscaler does (its line, exit 1); the same bytes named .toml get the planned answer. Needs no
+    container."""
+
+    def test_a_config_name_that_does_not_end_in_toml(self):
+        with tempfile.TemporaryDirectory() as d:
+            for n in ('logs', 'stubs', 'bin'):
+                os.mkdir(os.path.join(d, n))
+            tap, pool = os.path.join(d, 'bin', 'runner'), os.path.join(d, 'bin', 'runner.pool')
+            files = {tap: tokenlib.RUNNER_TAP, pool: support.POOL_RUNNER,
+                     os.path.join(d, 'stubs', 'hzlib.py'): support.HZLIB,
+                     os.path.join(d, 'runner.json'): json.dumps({'rc': 0, 'out': 'planned\n'}),
+                     os.path.join(d, 'tap.json'): '{}'}
+            for n in ('config.toml.target', 'config.target.toml'):
+                files[os.path.join(d, n)] = 'log-level = "info"\n'
+            for p, text in files.items():
+                with open(p, 'w') as f:
+                    f.write(text.replace('@SB@', repr(d)))
+                os.chmod(p, 0o755)
+            copies = lambda: [n for n in os.listdir(os.path.join(d, 'logs')) if n.startswith('validated-')]
+            for exe in (pool, tap):
+                for n, want in (('config.toml.target',
+                                 (1, 'failed to read config file: Unsupported Config Type "target"\n')),
+                                ('config.target.toml', (0, 'planned\n'))):
+                    with self.subTest(exe=os.path.basename(exe), config=n):
+                        r = subprocess.run([exe, 'validate', '--config', os.path.join(d, n)], capture_output=True,
+                                           text=True, stdin=subprocess.DEVNULL, timeout=60)
+                        self.assertEqual((r.returncode, r.stdout), want, r.stderr)
+                        # the tap refuses it itself: it keeps a copy of the config it read alone
+                        self.assertEqual(len(copies()), int(exe == tap and want[0] == 0))
+
+
 class PoolProduction(unittest.TestCase):
     def test_the_unit_starts_after_the_install_and_never_in_the_future(self):
         """Pool.production's runscaler start is a time that has come: after config.toml's second (pool-image.sh's

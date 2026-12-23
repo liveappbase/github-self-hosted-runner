@@ -187,6 +187,9 @@ a = sys.argv[1:]
 me = os.path.realpath(sys.argv[0])
 if a[:1] == ['validate'] and '--config' in a:
     c = a[a.index('--config') + 1]
+    if not c.endswith('.toml'):            # as runscaler: its type is the extension (support.POOL_RUNNER says the same)
+        print('failed to read config file: Unsupported Config Type "%s"' % os.path.splitext(c)[1][1:])
+        sys.exit(1)
     n = len([x for x in os.listdir(SB + '/logs') if x.startswith('validated-')]) + 1
     shutil.copyfile(c, SB + '/logs/validated-%d.toml' % n)
     tap = hzlib.load('tap.json', {})

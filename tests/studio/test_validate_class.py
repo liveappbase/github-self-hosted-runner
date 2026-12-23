@@ -423,7 +423,7 @@ class TestLiveBinary(unittest.TestCase):
 
     def test_real_binary_reads_only_a_config_named_toml(self):
         """runscaler takes the config's type from its file name's extension: the same bytes under another name are not
-        read (support.wrong_type: what the stubs of runscaler and runner-start answer). The control: named .toml, they
+        read (support.wrong_type: what the stub of runscaler answers). The control: named .toml, they
         are read, and the check of their empty scale set list answers. No network: neither gets to the API check."""
         sb = Sandbox(self)
         runner = self.binary(sb)

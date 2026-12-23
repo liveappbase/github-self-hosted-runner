@@ -419,6 +419,14 @@ ru_w_shas() {
 # TEXT (a tool's) -> REPLY = one journal value: each control character a `?`, at most 900 bytes (LC_ALL=C: bytes)
 ru_w_clean() { REPLY=${${1//[[:cntrl:]]/?}[1,900]} }
 
+# TOOL FILE: why TOOL failed, from its output FILE -> REPLY = its own STOP lines (it may print more after them:
+# golden-build the name of its log, golden-gate the clone it deleted), else its last line
+ru_w_why() {
+  local -a l=(${(f)"$(<$2)"})
+  local -a s=(${(M)l:#${1}: STOP *})
+  REPLY=${${(j:; :)s}:-${l[-1]:-no output}}
+}
+
 # KEY VALUE: one journal line, appended and synced BEFORE its side effect; 1 + REPLY when runner-journal fails (it
 # prints its own STOP line)
 ru_j() {
@@ -1247,7 +1255,8 @@ ru_window() {
   local -a runl=(${(M)${(f)t}:#golden-build: [0-9][0-9]:[0-9][0-9]:[0-9][0-9] runner *})
   if (( rc != 0 )); then
     ru_j build-failed "exit $rc" || return 3
-    ru_w_back "build: golden-build exit $rc: ${${(f)t}[-1]:-no output}"; return $?
+    ru_w_why golden-build $ru_w_dir/build.out
+    ru_w_back "build: golden-build exit $rc: $REPLY"; return $?
   fi
   if (( ${#done} != 1 )) || [[ ${done[1]#*DONE: } != "$out" ]]; then
     ru_w_clean "DONE ${done[1]#*DONE: }"
@@ -1268,7 +1277,8 @@ ru_window() {
   case $rc in (0) t=green ;; (1) t=red ;; (2) t=stop ;; (*) t=other ;; esac
   ru_j gate "$t $rc" || return 3
   if (( rc != 0 )) || [[ $(/usr/bin/tail -n 1 $ru_w_dir/gate.out) != "golden-gate: GREEN $out" ]]; then
-    ru_w_back "gate: golden-gate $t (exit $rc): $(/usr/bin/tail -n 1 $ru_w_dir/gate.out)"; return $?
+    ru_w_why golden-gate $ru_w_dir/gate.out
+    ru_w_back "gate: golden-gate $t (exit $rc): $REPLY"; return $?
   fi
 
   # 12. runner-enable --check again, before the config edit

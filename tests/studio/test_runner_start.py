@@ -10,7 +10,7 @@ import pwd
 import subprocess
 import unittest
 
-from tests.studio.support import TOML_ONLY, Sandbox
+from tests.studio.support import TOML_ONLY, Sandbox, bad_name
 
 SCRIPT = 'bin/runner-start'
 BUILD = '27A123'
@@ -123,9 +123,7 @@ class TestValidateConfig(unittest.TestCase):
                 res = r.run('validate', copy)
                 self.assertEqual(res.returncode, 0 if ok else 1, res.stdout + res.stderr)
                 self.assertEqual(r.runner(), [['validate', '--config', copy]] if ok else [])
-                self.assertEqual(res.stderr, '' if ok else
-                                 "runner-start: REFUSE CONFIG's name must end in .toml (runscaler takes the config type "
-                                 "from the extension): '%s'\n" % copy)
+                self.assertEqual(res.stderr, '' if ok else bad_name(copy) + '\n')
 
 
 class TestLogBound(unittest.TestCase):

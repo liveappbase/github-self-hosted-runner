@@ -422,6 +422,9 @@ class TestStep4Config(unittest.TestCase):
         k = w.keys()
         self.assertEqual(w.value('restore'), w.value('backup'))
         self.assertLess(k.index('restore'), k.index('recover-target'))
+        self.assertEqual(stops(w), ['check failed'])
+        self.assertIn('interrupted', w.family()['stops'][0]['detail']['text'])
+        self.assertIsNone(w.family()['candidate'])
 
     def test_a_window_an_older_release_left_open_gets_its_own_backup_back(self):
         """a release before the copies were named config.NAME.toml kept the backup as config.toml.backup: RECOVER reads
