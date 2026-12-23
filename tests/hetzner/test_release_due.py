@@ -57,13 +57,18 @@ class Due:
     """A Pool whose production runs OLD; the updater ON, the fake clock. The BASELINE (base=True): RUN_USER's build record
     of OLD's digest, runner CUR (or cur), this release's recipe. GitHub's latest release VERSION, published AGE before
     the fake now (STATUS: the API's answer), and its build record of NEW's digest (built=True). The pool BUSY (B4a: step
-    12 runs the switch window, which then ends not idle, with no journal: these cells are DUE's order)."""
+    12 runs the switch window, which then ends not idle, with no journal: these cells are DUE's order). A subclass whose
+    host has more sets gives its own pool() and SETS."""
+    SETS = 2
+
+    def pool(self, test):
+        return Pool(test)
 
     def __init__(self, test, family=None, base=True, built=True, age=3 * DAY, status=200, version=V, cur=CUR):
         self.t = test
-        self.p = p = Pool(test)
+        self.p = p = self.pool(test)
         p.curl['served'] = [OLD, NEW]
-        p.production(OLD)
+        p.production(OLD, sets=self.SETS)
         p.curl['healthz'] = healthz(**{MAIN: {'busy': 1}})
         p.fake_clock()
         self.now = p.clock()

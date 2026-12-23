@@ -17,6 +17,9 @@ build record of digest D, is no longer a "would switch" line but the switch wind
   started after its install (an install with no restart after it counts nothing: B4a fix 1). DISK is RAISED only when
   DUE finds a release due (E-9), by runner-facts.sh's disk_ok (ONE copy): exactly 10 % free goes on, 10 % less 1 KiB
   holds it.
+- A POOL WITH EXTRA SETS (FourSets): a main, a small, an extra and a Docker set. The updater judges the first two, and
+  one image runs all four: the switch, its idle check, R1's rollback, a person's `back` and `back` after an accept
+  cover every set of config.toml.
 - E-14, the pass's side: the copy `up` reads (pass/state.json) holds THIS pass's core state: a copy an older pass, an
   OFF time or a set this host does not have left excuses nothing; a copy the pass cannot write starts no `up`. The
   ages grown by real passes: test_recurring_passes.py (24 h of passes) and test_age_reset.py (the reset).
@@ -25,12 +28,16 @@ Every cell runs the real scripts (support.Pool, a throwaway container, the fake 
 """
 import json
 import os
+import time
 import unittest
 
 from tests.hetzner.support import REPO, Pool, digest, healthz, iso, needs_container, ref, tarball
 from tests.hetzner.test_back import one, readme, section
+from tests.hetzner.test_dind_render import CONF, NUMS, docker_host
 from tests.hetzner.test_recover import cut
 from tests.hetzner.test_release_due import CUR, DAY, FAM, MAIN, NEW, NOT, OLD, SMALL, STATE, V, Due, stop
+from tests.hetzner.test_unattended import value
+from tests.hetzner.test_updater import completed, failed, scaling
 
 WINDOW = os.path.join(Pool.STATE, 'window')
 WINDOWS = os.path.join(Pool.STATE, 'windows')
@@ -202,6 +209,172 @@ class TheSwitchCaller(unittest.TestCase):
                 self.assertEqual(g.p.window(), None)
                 self.assertIn(WAITS, r.stdout)
                 self.assertEqual(len(g.held('POOL DOWN')), 1 if down else 0, r.stdout[-3000:])
+
+
+EXTRA, DOCKER = 'linux-ci-pool', 'linux-ci-docker'
+ALL = (MAIN, SMALL, EXTRA, DOCKER)
+
+
+def healthz4(**over):
+    """support.healthz with the extra set and the Docker set, ready and idle; over: {set name: fields to change}."""
+    h = healthz(**{n: f for n, f in over.items() if n in (MAIN, SMALL)})
+    for n in (EXTRA, DOCKER):
+        h['scale_sets'].append(dict({'name': n, 'ready': True, 'idle': 0, 'busy': 0, 'metrics': {}}, **over.get(n, {})))
+    return h
+
+
+class G4(G):
+    """G's rig on a pool of four sets: test_dind_render's Docker host (its Docker set is EXTRA1) plus a plain EXTRA2."""
+    SETS = 4
+
+    def __init__(self, test, hz=None, **kw):
+        super().__init__(test, hz=hz or healthz4(), **kw)
+        self.before = self.p.config()                 # config.toml of the production, every set on OLD
+        self.after = self.before.replace(ref(OLD), ref(NEW))
+
+    def pool(self, test):
+        return docker_host(test, CONF + 'EXTRA2_SET=%s\nEXTRA2_LABEL=%s\n' % (EXTRA, EXTRA),
+                           dict(CONCURRENT=NUMS['CONCURRENT'] + 2, EXTRA2_MAX=2, EXTRA2_CPU=3, EXTRA2_MEMORY=3072))
+
+    def lines(self):
+        """{set: its runner-image} of config.toml, read line by line."""
+        out, name = {}, None
+        for l in self.p.config().splitlines():
+            if l.startswith('name = "'):
+                name = l.split('"')[1]
+            elif l.startswith('runner-image = "'):
+                out[name] = l.split('"')[1]
+        return out
+
+    def restarts(self):
+        return tuple(len(self.calls(v)) for v in ('stop', 'start', 'restart'))
+
+    def switched(self):
+        """The pass's own switch to V: the start of the rollback and accept cells."""
+        r = self.go()
+        self.t.assertEqual(self.p.config(), self.after, r.stdout[-3000:])
+        self.t.assertEqual(self.fam()['candidate']['version'], V)
+        return r
+
+    def observed(self, records):
+        """A pass opens the candidate's evidence window; then RECORDS(t) reach runscaler's log. The window's start."""
+        self.go()
+        r1 = json.loads(self.p.read(os.path.join(Pool.STATE, 'pass', 'r1.json')))['families'][FAM]
+        self.t.assertTrue(r1['open'], r1)
+        with open(self.p.rpath('runner.log'), 'a') as f:
+            f.write(records(int(time.time()) + 100))
+        return r1['since']
+
+    def rolled_back(self, r, why, n):
+        """ONE rollback window of WHY after the N windows before it, with its one stop and one start: config.toml is byte
+        for byte the file before the switch, so all four sets run OLD."""
+        t = self.t
+        ws = self.p.closed()[n:]
+        t.assertEqual([(value(l, 'kind'), value(l, 'why')) for _, l in ws], [('rollback', why)],
+                      '%r\n%s' % ([s['stop'] + ': ' + str(s['detail'].get('text')) for s in self.held()],
+                                  r.stdout[-3000:]))
+        t.assertEqual(self.lines(), dict.fromkeys(ALL, ref(OLD)))
+        t.assertEqual(self.p.config(), self.before)
+        t.assertEqual(self.restarts(), (2, 2, 0), "the switch's restart and the rollback's")
+        f = self.fam()
+        t.assertEqual((f.get('candidate'), f.get('previous'), f.get('back_until')), (None, None, None))
+
+
+@needs_container
+class FourSets(unittest.TestCase):
+    def test_a_due_release_switches_the_image_of_all_four_sets_and_nothing_else(self):
+        """An idle pool: one window, one stop and one start; config.toml differs from the file before in its four
+        runner-image lines alone, config.toml.prev is that file, and the candidate is V on NEW with previous OLD."""
+        g = G4(self)
+        self.assertEqual(g.lines(), dict.fromkeys(ALL, ref(OLD)), 'the premise: four sets, one image')
+        r = g.go()
+        self.assertEqual(len(g.ups()), 1, r.stdout[-3000:])
+        self.assertEqual(g.lines(), dict.fromkeys(ALL, ref(NEW)))
+        self.assertEqual(g.p.config(), g.after)
+        self.assertEqual(g.p.config('config.toml.prev'), g.before)
+        self.assertEqual(g.restarts(), (1, 1, 0))
+        self.assertIsNone(g.p.window())
+        f = g.fam()
+        self.assertEqual(f['candidate']['version'], V)
+        for member, image in ((f['candidate']['lines'], NEW), (f['previous'], OLD)):
+            self.assertLessEqual({MAIN, SMALL}, set(member))
+            self.assertEqual(set(member.values()), {ref(image)})
+        self.assertEqual(g.held(), [])
+
+    def test_a_busy_extra_or_docker_set_makes_the_pass_wait(self):
+        """The two judged sets are idle, one other set runs a job: the pass waits, names that set, and changes nothing."""
+        for busy in (EXTRA, DOCKER):
+            with self.subTest(busy=busy):
+                g = G4(self, hz=healthz4(**{busy: {'busy': 1}}))
+                r = g.go()
+                self.assertIn(DUE_LINE, r.stdout)
+                self.assertIn(WAITS, r.stdout)
+                self.assertIn('%s: busy 1' % busy, r.stdout)
+                self.assertEqual(g.p.config(), g.before)
+                self.assertIsNone(g.p.config('config.toml.prev'))
+                self.assertEqual(g.ups(), [])
+                self.assertEqual(g.restarts(), (0, 0, 0))
+                self.assertIsNone(g.fam().get('candidate'))
+
+    def test_r1_s_rollback_puts_all_four_sets_back(self):
+        """The pass's own switch, then three counted start failures: the real core's R1 says rollback, and that pass
+        puts back the file before the switch and rejects V."""
+        g = G4(self)
+        g.switched()
+        g.observed(lambda t: failed(t) + failed(t + 10) + failed(t + 20) + scaling(t + 160) + scaling(t + 161))
+        n = len(g.p.closed())
+        r = g.go()
+        self.assertIn("runner-updater: pass: R1's rollback is due for hz-docker (runner %s)" % V, r.stdout)
+        g.rolled_back(r, 'r1', n)
+        self.assertEqual(g.fam()['rejected'], [V])
+        self.assertEqual([s['stop'] for s in g.held()], ['ROLLED BACK'])
+
+    def test_a_person_s_back_puts_all_four_sets_back(self):
+        """The pass's own switch, then `runner-updater back hz-docker`: exit 0, the file before the switch."""
+        g = G4(self)
+        g.switched()
+        n = len(g.p.closed())
+        r = g.p.updater('back', FAM)
+        g.rolled_back(r, 'back', n)
+        self.assertEqual(r.returncode, 0, r.stdout[-3000:] + r.stderr)
+        self.assertEqual(g.held(), [])
+
+    def accepted(self):
+        """The pass's own switch, a job that succeeded, 72 h: the pass accepts. (the rig, that pass, its clock)"""
+        g = G4(self)
+        g.switched()
+        since = g.observed(lambda t: completed(t, 'succeeded') + scaling(t + 1))
+        now = g.p.clock(now=since + 72 * 3600)
+        r = g.go()
+        self.assertIn('runner-updater: pass: accepted hz-docker: runner %s: ' % V, r.stdout)
+        return g, r, now
+
+    def test_an_accept_keeps_the_image_of_all_four_sets(self):
+        """After the accept: no candidate, `previous` OLD until 7 days later, no STOP, no more restart, all four sets on
+        NEW; the next pass finds nothing due."""
+        g, r, now = self.accepted()
+        f = g.fam()
+        self.assertIsNone(f['candidate'])
+        self.assertEqual(f['back_until'], now + 7 * DAY)
+        previous = f['previous'] or {}
+        self.assertLessEqual({MAIN, SMALL}, set(previous))
+        self.assertEqual(set(previous.values()), {ref(OLD)})
+        self.assertEqual(g.held(), [])
+        self.assertIn('restores %s until ' % ref(OLD), r.stdout)
+        self.assertEqual(g.p.config(), g.after)
+        self.assertEqual(g.p.config('config.toml.prev'), g.before)
+        r = g.go()
+        self.assertIn(NOT + 'release v%s is not newer than its runner %s' % (V, V), r.stdout)
+        self.assertEqual(g.restarts(), (1, 1, 0))
+
+    def test_back_after_an_accept_puts_all_four_sets_back(self):
+        """Within the 7 days, `runner-updater back hz-docker` does what the accept's line says it does."""
+        g, _, _ = self.accepted()
+        n = len(g.p.closed())
+        r = g.p.updater('back', FAM)
+        g.rolled_back(r, 'back', n)
+        self.assertEqual(r.returncode, 0, r.stdout[-3000:] + r.stderr)
+        self.assertEqual(g.held(), [])
 
 
 @needs_container
