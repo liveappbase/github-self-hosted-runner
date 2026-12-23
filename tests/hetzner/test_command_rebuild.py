@@ -13,6 +13,8 @@ run it (test_switch_now.py has switch-now's own).
   config.toml runs: REFUSE with RUN_USER's `build V` line (from host.conf's RUN_USER, HOST_IP and SSH_PORT: `ssh -p`,
   B4b fix 1) and the whole next
   command; DUE's NO BASELINE line and the pass's recipe line (W2 M-1) name the whole command too.
+- A POOL WITH EXTRA SETS (FourSets): the open candidate's lines are those of every set, so rebuild and switch-now put
+  RUN_USER's new build into all four, and `back` still restores the file before the first switch.
 - E-14 (r3 Opus F3 (b)): rebuild writes the state's `core` to THE CORE STATE COPY before its `up`: a set the passes read
   not ready for 25 h is excused (`idle idle`, the switch); 23 h: exit 5.
 - THE OUTAGE RULE as its last step after its window (the r2 FOLD; Opus r1 F1).
@@ -23,7 +25,7 @@ import os
 import unittest
 
 from tests.hetzner.support import Pool, digest, healthz, needs_container, ref, sha256_file
-from tests.hetzner.test_pass_switch import BIG, BUSY, IDLE, G
+from tests.hetzner.test_pass_switch import ALL, BIG, BUSY, DOCKER, EXTRA, IDLE, G, G4, healthz4, other_image
 from tests.hetzner.test_release_due import CUR, DAY, FAM, MAIN, NEW, NOT, OLD, SMALL, STATE, V, stop
 from tests.hetzner.test_unattended import keys, value
 
@@ -66,10 +68,14 @@ class C(G):
         return ws[0]
 
 
-def opened(test, hz=IDLE):
+class C4(C, G4):
+    """C on test_pass_switch's pool of a main, a small, an extra and a Docker set."""
+
+
+def opened(test, hz=IDLE, rig=C):
     """An OPEN candidate whose lines run: a real pass switched the pool to V (NEW), then RUN_USER built V again (D2:
     02-d1.sh's record of (V, this recipe) replaced, so no record names the running image any more)."""
-    g = C(test)
+    g = rig(test)
     g.go()
     test.assertEqual(g.fam()['candidate']['version'], V)
     g.p.record(V, D2)
@@ -139,6 +145,95 @@ class TheOpenCandidate(unittest.TestCase):
         self.assertIn('rebuild switches the version config.toml names, runner %s (' % CUR, r.stdout)
         self.assertIn('never runner %s: a newer release is the pass\'s to switch (DUE)' % V, r.stdout)
         n.none(r)
+
+
+@needs_container
+class FourSets(unittest.TestCase):
+    def test_the_open_candidate_is_rebuilt_on_all_four_sets_and_back_restores_them(self):
+        """RUN_USER built V again (D2). An idle pool: `rebuild`; the Docker set busy: `switch-now`. ONE window with
+        --keep-prev: all four sets on D2, nothing else changed, config.toml.prev byte-equal, `previous` OLD on all four.
+        Then `back`: the file before the first switch."""
+        for cmd, hz in (('rebuild', healthz4()), ('switch-now', healthz4(**{DOCKER: {'busy': 1}}))):
+            with self.subTest(cmd):
+                g = opened(self, hz, C4)
+                r = g.cmd(cmd, FAM)
+                lines = g.one(r)
+                self.assertEqual((value(lines, 'version'), value(lines, 'digest')), (V, D2))
+                self.assertIn('keep-prev', keys(lines))
+                self.assertEqual(g.p.config(), g.before.replace(ref(OLD), ref(D2)))
+                self.assertEqual(g.lines(), dict.fromkeys(ALL, ref(D2)))
+                self.assertEqual(g.prev(), g.prev0, 'config.toml.prev changed')
+                f = g.fam()
+                self.assertEqual((f['candidate']['version'], f['candidate']['lines']), (V, dict.fromkeys(ALL, ref(D2))))
+                self.assertEqual(f['previous'], dict.fromkeys(ALL, ref(OLD)))
+                g.mark()
+                r = g.cmd('back', FAM)
+                self.assertEqual(value(g.one(r), 'kind'), 'rollback')
+                self.assertEqual(g.p.config(), g.before)
+                self.assertEqual(g.held(), [])
+
+    def test_busy_extra_or_docker_set_makes_rebuild_say_not_now(self):
+        """rebuild waits for idle on every set: exit 5, no window."""
+        for busy in (EXTRA, DOCKER):
+            with self.subTest(busy=busy):
+                g = opened(self, healthz4(**{busy: {'busy': 1}}), C4)
+                r = g.cmd('rebuild', FAM, rc=5)
+                self.assertIn('runner-updater: rebuild hz-docker: not now: ', r.stdout)
+                g.none(r)
+
+    def test_with_no_candidate_the_version_is_the_one_all_four_sets_run(self):
+        """No candidate; the image the pool runs has a record of CUR under another recipe, and RUN_USER built CUR for this
+        one (D3): `rebuild` with no VERSION puts D3 into all four sets, with one stop and one start. The control, the
+        extra set alone on another image: rebuild (with and with no VERSION) and switch-now refuse, name each image and
+        the step that ends it, and start no window."""
+        for one_image in (True, False):
+            with self.subTest(one_image=one_image):
+                g = C4(self)
+                g.p.record(CUR, OLD, name='%s-%s' % (CUR, 'e' * 64), recipe='e' * 64)
+                new_cur(g)
+                if one_image:
+                    g.mark()
+                    r = g.cmd('rebuild', FAM)
+                    self.assertEqual((value(g.one(r), 'version'), value(g.windows()[0], 'digest')), (CUR, D3))
+                    self.assertEqual(g.p.config(), g.before.replace(ref(OLD), ref(D3)))
+                    self.assertEqual(g.lines(), dict.fromkeys(ALL, ref(D3)))
+                    continue
+                g.by_hand(other_image(g.before, EXTRA, ref(NEW)))
+                text = g.p.config()
+                g.mark()
+                for args in (('rebuild', FAM), ('rebuild', FAM, CUR), ('switch-now', FAM)):
+                    r = g.cmd(*args, rc=1)
+                    self.assertIn('STOP NO BASELINE: its sets (%s) do not name one image in config.toml (' % ', '.join(sorted(ALL)),
+                                  r.stdout)
+                    self.assertIn('then restart runscaler when no job runs', r.stdout)
+                    g.none(r)
+                    self.assertEqual((g.p.config(), g.held()), (text, []))
+
+    def test_switch_now_of_a_held_no_idle_wants_one_image_first(self):
+        """NO IDLE of V held, and the extra set alone on another image, or with no image line: `switch-now` refuses, names
+        each set's image and the step that ends it, starts no window and holds no other STOP. The control, one image:
+        it switches all four sets to V and the STOP is gone."""
+        for other in (ref(digest(36)), None, ref(OLD)):
+            with self.subTest(other=other):
+                g = C4(self)
+                g.state(lambda f: f.update(stops=[stop('NO IDLE', V, digest=NEW)]))
+                g.by_hand(other_image(g.before, EXTRA, other))
+                text = g.p.config()
+                g.mark()
+                if other == ref(OLD):
+                    r = g.cmd('switch-now', FAM)
+                    self.assertEqual(value(g.one(r), 'version'), V)
+                    self.assertEqual((g.lines(), g.held()), (dict.fromkeys(ALL, ref(NEW)), []))
+                    continue
+                r = g.cmd('switch-now', FAM, rc=1)
+                images = dict(dict.fromkeys(ALL, ref(OLD)), **{EXTRA: other or 'none'})
+                self.assertIn('runner-updater: REFUSE switch-now hz-docker: no window: its sets (%s) do not name one image in '
+                              'config.toml (%s): put the image the pool must run on the runner-image line of every set'
+                              % (', '.join(sorted(ALL)), ', '.join(images[n] for n in sorted(ALL))), r.stdout)
+                self.assertIn('then restart runscaler when no job runs', r.stdout)
+                g.none(r)
+                self.assertEqual([s['stop'] for s in g.held()], ['NO IDLE'])
+                self.assertEqual((g.p.config(), g.restarts()), (text, (0, 0, 0)))
 
 
 @needs_container

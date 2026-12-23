@@ -4,9 +4,9 @@
 # (linux-docker/README.md; needs this release's linux-docker/ as ~/build):
 #   ssh RS_USER@<host> 'bash -s -- MODE' < linux-docker/setup/03-runscaler.sh
 # The set names, groups and labels are the host config's (host.conf.example):
-#   MODE real [DIGEST] two sets: MAIN_SET    (group GROUP, labels self-hosted + MAIN_LABEL) and the small lane
+#   MODE real [DIGEST] every set: MAIN_SET   (group GROUP, labels self-hosted + MAIN_LABEL), the small lane
 #                      SMALL_SET             (same group, labels self-hosted + SMALL_LABEL, 1 runner, its own
-#                      cpu/memory: SMALL_CPU/SMALL_MEMORY)
+#                      cpu/memory: SMALL_CPU/SMALL_MEMORY) and each EXTRA<n>_SET (THE EXTRA SETS, below)
 #   MODE real DIGEST --image-only   real, from a person's `pool-image.sh up` (NO EXPOSURE BEFORE THE COMPARE, below)
 #   MODE render DIGEST STAGED   real's sets, for an image switch of the updater (below); it installs nothing
 #   MODE stage VERSION RULE     real's sets and config.toml's image with runscaler VERSION, from `pool-image.sh
@@ -366,7 +366,7 @@ fi
 if [ -n "$DIGEST" ]; then
   IMAGE=localhost:${REGISTRY_PORT}/${IMAGE_NAME}@$DIGEST; from="the argument"
 elif [ -e "$R/config.toml" ] || [ -L "$R/config.toml" ]; then
-  IMAGE=$(image_of "$R/config.toml") || die "config.toml does not name ONE runner image for both sets, so there is no image it runs now to render: read $R/config.toml, or name the image (DIGEST); nothing changed"
+  IMAGE=$(image_of "$R/config.toml") || die "config.toml does not name ONE runner image for every set, so there is no image it runs now to render: read $R/config.toml, or name the image (DIGEST); nothing changed"
   from="the image config.toml runs now"
 elif [ "$MODE" = stage ]; then
   die "there is no config.toml: the runscaler step changes the runscaler of a host that runs one; a fresh host gets runscaler v$PINNED from 03 real (Install step 9); nothing changed"

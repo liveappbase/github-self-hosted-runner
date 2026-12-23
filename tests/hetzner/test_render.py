@@ -28,16 +28,20 @@ D5; the changed-lines list, items 30-33 and 41).
   log-file key on the v0.9.5 runner is gone); else it REFUSES, naming `03-runscaler.sh real`.
 - THE REMOVED KEYS (H3 A7): runscaler v0.22.0 refuses `backend`, `docker.shared-volume-ttl` and
   `tart.cache-space-budget`, and reads no RUNSCALER_TOKEN: no render of 03 (real, render, stage) writes any of them.
+- THE README'S CHECKS OF THE POOL (ReadmeChecks): Install step 9's and the hand-copy move's lines, run as written, on a
+  pool of two sets and on one of four.
 The text cells run anywhere; the others run the real scripts (pin lines rewritten) in a container (support.Pool).
 """
 import hashlib
 import os
 import re
 import tarfile
+import textwrap
 import time
 import unittest
 
-from tests.hetzner.support import REPO, PASS_OUT, Pool, digest, needs_container, ref, sha256_file
+from tests.hetzner.support import REPO, PASS_OUT, Pool, digest, healthz, needs_container, ref, sha256_file
+from tests.hetzner.test_pass_switch import ALL, DOCKER, EXTRA, MAIN, SMALL, healthz4, only, other_image, pool4
 
 S03 = os.path.join(REPO, 'linux-docker', 'setup', '03-runscaler.sh')
 PIMG = os.path.join(REPO, 'linux-docker', 'setup', 'pool-image.sh')
@@ -194,6 +198,77 @@ class Text(unittest.TestCase):
             pimg = f.read()
         self.assertEqual(re.findall(r'(?m)^(same_but_image\(\)|LOGC=|LOGK=)', pimg), [])
         self.assertEqual(len(re.findall(r'\brr_same_but_image "\$', pimg)), 5, 'the five callers')
+
+
+def readme_line(marker):
+    """The one fenced block of the README that holds MARKER, as a person copies it (its list indent removed)."""
+    with open(README) as f:
+        blocks = re.findall(r'^( *)```\n(.*?)\n\1```$', f.read(), re.S | re.M)
+    line, = [textwrap.dedent(b) for _, b in blocks if marker in b]
+    return line
+
+
+@needs_container
+class ReadmeChecks(unittest.TestCase):
+    """The README's checks of what the pool serves and runs name every set of the host config."""
+
+    def pools(self):
+        for n in (2, 4):
+            p = Pool(self) if n == 2 else pool4(self)
+            p.curl['healthz'] = healthz() if n == 2 else healthz4()
+            p.production(V2, sets=n)
+            yield n, p
+
+    def sh(self, p, line):
+        """LINE with its ssh run here, and the host config's folder the sandbox's. Step 9's `enable --now` is the
+        substitute's `start` (its unit is enabled)."""
+        here = re.sub(r"ssh <RS_USER>@<host> '", "bash -c '", line).replace('/etc/liveapp-ci', p.root)
+        here = here.replace('systemctl --user enable --now runscaler', 'systemctl --user start runscaler')
+        self.assertNotRegex(here.replace('EXTRA<n>_SET', ''), r'<[A-Za-z_]+>', 'a placeholder this cell does not fill')
+        return p.run(['bash', '-c', here])
+
+    def test_pool_ready_s_lines_name_every_set(self):
+        """Install step 9 and the move's step 4: READY with every set ready. Each set in turn not ready, or not served:
+        NOT READY, exit 1. A set that is served and is not the host config's: NOT READY."""
+        for marker in ('~/bin/pool-ready ', '~/build/bin/pool-ready '):
+            line = readme_line(marker)
+            for n, p in self.pools():
+                p.fake_clock()                    # step 9's `sleep 60`
+                good = p.curl['healthz']
+                with self.subTest(marker, sets=n):
+                    r = self.sh(p, line)
+                    self.assertEqual((r.returncode, r.stdout.splitlines()[-1:]), (0, ['READY']), r.stdout + r.stderr)
+                    names = [s['name'] for s in good['scale_sets']]
+                    self.assertEqual(len(names), n)
+                    bad = [{'scale_sets': [dict(s, ready=s['name'] != x) for s in good['scale_sets']]} for x in names]
+                    bad += [{'scale_sets': [s for s in good['scale_sets'] if s['name'] != x]} for x in names]
+                    bad += [{'scale_sets': good['scale_sets'] + [dict(good['scale_sets'][0], name='another')]}]
+                    for hz in bad:
+                        p.curl['healthz'] = hz
+                        r = self.sh(p, line)
+                        self.assertEqual((r.returncode, r.stdout.splitlines()[-1:]), (1, ['NOT READY']), (hz, r.stdout))
+
+    def test_the_move_s_check_takes_every_set_of_the_config(self):
+        """The move's step 3 on a pool that runs its records' image: it ends with OK. One set on another image, one with no
+        image line, one set gone, and a set the host config does not name: each STOPs, exit 1, and says which."""
+        line = readme_line('OK   runscaler started at')
+        for n, p in self.pools():
+            text = p.config()
+            last = EXTRA if n == 4 else SMALL
+            rows = [('good', text, 0, 'OK   runscaler started at '),
+                    ('another image', other_image(text, last, ref(V0)), 1, 'STOP config.toml does not name ONE runner image'),
+                    ('no image', other_image(text, last, None), 1, 'STOP config.toml does not name ONE runner image'),
+                    ('renamed', text.replace('name = "%s"' % last, 'name = "another"'), 1, "STOP config.toml's sets [")]
+            if n == 4:
+                rows += [('gone', only(text, set(ALL) - {DOCKER}), 1, "STOP config.toml's sets ["),
+                         ('the judged alone', only(text, {MAIN, SMALL}), 1, "STOP config.toml's sets [")]
+            for what, t, rc, says in rows:
+                with self.subTest(what, sets=n):
+                    p.write(p.rpath('config.toml'), t, 0o600)
+                    p.set_unit(start=int(os.stat(p.rpath('config.toml')).st_mtime) + 1)
+                    r = self.sh(p, line)
+                    self.assertEqual(r.returncode, rc, r.stdout + r.stderr)
+                    self.assertTrue(r.stdout.splitlines()[-1].startswith(says), r.stdout + r.stderr)
 
 
 @needs_container

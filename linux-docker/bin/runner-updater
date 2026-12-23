@@ -90,7 +90,8 @@
 # DIFFERS from the Studio's state: no `images` (this host has no host pin), no `recipe` (the BASELINE is RUN_USER's
 #   build record of the image config.toml names: DUE, step 4), no protected list (this host deletes no image), and so no
 #   LOST state: a missing state is a fresh one. ONE family, hz-docker (the watchdog's name): its provider is docker and
-#   its sets are the host config's MAIN_SET and SMALL_SET; another family in the state is a member it does not read
+#   its judged sets are the host config's MAIN_SET and SMALL_SET, and its candidate.lines and previous hold every set
+#   of the pool (JUDGED_SETS and THE SWITCHED SETS, below); another family in the state is a member it does not read
 #   (WAIT). Two users, each with its own state, key and lock; RUN_USER builds, RS_USER switches.
 #
 # COMMANDS. All but status hold THE UPDATER LOCK (runner-release.sh's rr_lock: RR_LOCK on fd 9, one per user) for
@@ -324,7 +325,7 @@
 #   in a pass whose RECOVER started or restarted runscaler (D-g: a line; no try could start); no ROLLBACK FAILED held (a
 #   line); the unit ENABLED (operator (1); else "rollback pending: CI disabled by a person", no window, no try could
 #   start; enabled and down: the window goes on, and its restart starts runscaler); THE PRECONDITIONS ON THE FILES:
-#   config.toml's family lines are the candidate's (else STOP HAND CHANGE: a pending hand edit, a person's hand switch
+#   config.toml's lines, of every set, are the candidate's (else STOP HAND CHANGE: a pending hand edit, a hand switch
 #   or config.toml.prev put back; no try could start); a runscaler that runs started after config.toml's mtime (else
 #   STOP HAND CHANGE: a pending hand edit that keeps the lines, a hand `03-runscaler.sh real` with no restart since:
 #   un_back's own started_after, read before the window; no try could start; B2b review r1, Opus F1); and
@@ -381,7 +382,7 @@
 #   2. a STOP that holds whatever the release is (no version, or a newer release does not proceed alone past it), or
 #      STOPs jq cannot read (fail closed): "STOP NAME (runner V): why; `runner-updater status` names its next step";
 #   3. this release's image recipe (runner-release.sh's rr_recipe of ~/build/image) cannot be computed;
-#   4. "STOP NO BASELINE": config.toml's lines of the family's two sets do not name one image, or not exactly ONE build
+#   4. "STOP NO BASELINE": config.toml's lines of all its sets do not name one image, or not exactly ONE build
 #      record of RUN_USER (rr_record_of, BUILDS) has its digest;
 #   5. that record's recipe is not this release's (image/'s files changed): NO HOLD (W2, the r2 MODEL M-1): DUE goes on
 #      through steps 6-12 unchanged, so the NEXT runner release, which RUN_USER's pass builds with this release's
@@ -483,7 +484,7 @@
 #      second) (runner-facts.sh's install_time; PLAN D1, the Hetzner install time). It is never earlier than the file's
 #      own mtime, and it is read after the process: a config installed after the process started has a later time
 #      then, which proves nothing (the safe direction).
-#   5. families: {"hz-docker": {provider: "docker", sets: [MAIN_SET, SMALL_SET], candidate, back_until}}, the last two
+#   5. families: {"hz-docker": {provider: "docker", sets: JUDGED_SETS, candidate, back_until}}, the last two
 #      the state's; stops: the state's STOPs of hz-docker; restart: the state's `restart` member, or null.
 #   6. healthz: runscaler's /healthz read twice, 3 s apart (runner-facts.sh's healthz_pair), one JSON line each.
 #   A fact it cannot read: "runner-updater: REFUSE no facts: WHY", exit 1, and no core program runs.
@@ -590,6 +591,11 @@ host_conf() {   # host_conf SCRIPT KEY...: each named KEY's line in HOST_CONF se
   for k in "$@"; do [[ $seen == *" $k "* ]] || { echo "$me: REFUSE $HOST_CONF lacks $k (linux-docker/host.conf.example)" >&2; exit 1; }; done
 }
 host_conf runner-updater RS_USER RUN_USER RS_HEALTH_PORT MAIN_SET SMALL_SET HOST_IP SSH_PORT
+# TWO MEANINGS OF "THE SETS", each in ONE place (a pool may have EXTRA<n>_SET sets beyond these two):
+#   JUDGED_SETS (here): the sets the core's verdicts judge (R1, KEEP), the family's `sets` in the facts;
+#   THE SWITCHED SETS (switched_lines): EVERY set of a config. One image runs them all: a switch changes the
+#   runner-image line of each, a rollback restores each, and the state's candidate.lines and previous hold each.
+JUDGED_SETS="${MAIN_SET} ${SMALL_SET}"
 
 # LAST: the run's last line said (THE LAST PASS's outcome); a line that ends the run (refuse, stop, wait4, endl) also
 # empties OUTCOME, the outcome a pass fixed before it (DUE's), so the line that ended it is the one kept
@@ -802,10 +808,10 @@ window_open() { [ -e "$WINDOW" ] || [ -L "$WINDOW" ]; }
 # no text of the record reaches a line (fix round 2 of S2b-3b-3: a text of the writer's own shape can read as an
 # instruction, and RUN_USER controls its own ~/build, so no reader check can tell). RUN_USER's own status shows it all
 status_facts() {
-  jq -c --arg role "$1" --arg u "${2-}" --arg f "$FAMILY" --arg m "$MAIN_SET" --arg s "$SMALL_SET" "$HAND_OF"'
+  jq -c --arg role "$1" --arg u "${2-}" --arg f "$FAMILY" --arg judged "$JUDGED_SETS" "$HAND_OF"'
     {format: 1, host: "hz", sets: [], proc: null, position: null, continuous: false, restart: null, config: null}
     + (if $role == "rs" then (.families[$f] // {}) as $h
-         | {families: {($f): {provider: "docker", sets: [$m, $s], candidate: ($h.candidate // null),
+         | {families: {($f): {provider: "docker", sets: ($judged | split(" ")), candidate: ($h.candidate // null),
                               back_until: ($h.back_until // null)}},
             stops: [($h.stops // [])[] | if .stop == "ROLLBACK FAILED" and ((.detail // {}) | type) == "object"
                                          then .detail = ((.detail // {}) + hand_of(.stop; "")) else . end]}
@@ -937,7 +943,7 @@ status_window() {
   st=$(printf '%s' "$text" | grep '^stop ' | tail -n 1)
   if [ -n "$st" ]; then st=${st#stop }; say "status: the window journal's last STOP: ${st//[[:cntrl:]]/?}"
   else say "status: the window journal holds no STOP"; fi
-  sets="${MAIN_SET} ${SMALL_SET}"
+  sets=$JUDGED_SETS
   if cr=$(config_read "$CFG") && s=$(printf '%s\n' "${cr#*$'\n'}" | jq -r '.sets | join(" ")' 2> /dev/null) && [ -n "$s" ]; then
     sets=$s
   fi
@@ -1532,7 +1538,7 @@ apply_archive() {
 # rollback closed target-old keeps it until its TARGET runs (the plan's CORRECTION). A unit it cannot read raises and
 # clears nothing. It never fails the pass
 outage() {
-  local held pd cd cr s sets="${MAIN_SET} ${SMALL_SET}" ran p text last inst
+  local held pd cd cr s sets=$JUDGED_SETS ran p text last inst
   unit_read || { say "$RB_SAY: runscaler's unit cannot be read (systemctl --user show runscaler): THE OUTAGE RULE raises and clears nothing"; return 0; }
   held=$(printf '%s\n' "$ST" | jq -r --arg f "$FAMILY" '[(.families[$f].stops // [])[] | .stop] as $s
            | "\($s | index("POOL DOWN") != null) \($s | index("CI DISABLED") != null)"') || held="false false"
@@ -1597,12 +1603,41 @@ RB_SAY=pass      # the lines' prefix: "pass" (R1's) or "back hz-docker" (a perso
 RB_WINDOW=       # a rollback window began in this run (one window per pass: DUE's line says the next pass decides)
 RB_RESULT=       # the rollback's end: rolled (rolled back), pending (`end`, no STOP), stop (a STOP), open, none
 
-# FILE -> "SET=IMAGE SET=IMAGE" (the family's two sets, by name), the lines config_read reads; 1 when it cannot
-family_lines() {
+# THE SWITCHED SETS (JUDGED_SETS, above, is the other meaning). FILE -> "SET=IMAGE SET=IMAGE ...", every set of it, by
+# name, as config_read reads them ("none": a set with no runner-image line, as DUE reads it); 1 when it cannot
+switched_lines() {
   local cr
   cr=$(config_read "$1" 2> /dev/null) || return 1
-  printf '%s\n' "${cr#*$'\n'}" | jq -r --arg m "$MAIN_SET" --arg s "$SMALL_SET" \
-    '.lines | to_entries | map(select(.key == $m or .key == $s)) | sort_by(.key) | map("\(.key)=\(.value)") | join(" ")' 2> /dev/null
+  printf '%s\n' "${cr#*$'\n'}" | jq -r "$STATE_LINES"' .lines as $l
+    | .sets | map({(.): ($l[.] // "none")}) | add | flines' 2> /dev/null
+}
+# LINES (switched_lines' form) -> 0 + ONE_IMAGE, the one image every one of them names; 1 when they name none or two
+ONE_IMAGE=
+one_image() {
+  local l ls
+  ONE_IMAGE=
+  read -ra ls <<< "$1"
+  for l in "${ls[@]}"; do
+    [ -n "$ONE_IMAGE" ] || ONE_IMAGE=${l#*=}
+    [ "${l#*=}" = "$ONE_IMAGE" ] || { ONE_IMAGE=; return 1; }
+  done
+  [ -n "$ONE_IMAGE" ] && [ "$ONE_IMAGE" != none ]
+}
+# LINES, for which one_image said 1 -> REPLY: each set with its image, and the step that ends it. No window can: each one
+# starts from the ONE image that config.toml names (pool-image.sh's image_of)
+two_images() {
+  local ls names images
+  read -ra ls <<< "$1"
+  printf -v names '%s, ' "${ls[@]%%=*}"; printf -v images '%s, ' "${ls[@]#*=}"
+  REPLY="its sets (${names%, }) do not name one image in config.toml (${images%, }): put the image the pool must run on the runner-image line of every set of $CFG, then restart runscaler when no job runs (systemctl --user restart runscaler)"
+}
+# CLINES (the open candidate's lines) LINES (config.toml's) -> 0 + REPLY when they are not of the same sets (sets added
+# or removed since the switch; a state written on two sets, on a pool of more)
+sets_changed() {
+  local c n
+  c=$(tr ' ' '\n' <<< "$1" | sed 's/=.*//' | paste -sd ' ' -) n=$(tr ' ' '\n' <<< "$2" | sed 's/=.*//' | paste -sd ' ' -)
+  [ -n "$2" ] && [ "$c" != "$n" ] || return 1
+  REPLY="the pool's sets changed after the switch: config.toml has $n, and its candidate was switched with $c"
 }
 # a state family's lines member (candidate.lines, previous) -> the same form; "" none
 STATE_LINES='def flines: if type == "object" then to_entries | sort_by(.key) | map("\(.key)=\(.value)") | join(" ") else "" end;'
@@ -1614,12 +1649,21 @@ rb_hold() {
   say "$RB_SAY: STOP $1: $3"
 }
 # THE ROLLBACK'S PRECONDITIONS ON THE FILES (the r3 FOLD; the Studio's ru_rb_window), each of ONE copy:
-# CLINES (the candidate's lines) -> 0 when config.toml's family lines are those; 1 + REPLY, the HAND CHANGE text (a
-# pending hand edit, a person's hand switch, config.toml.prev put back: a rollback would replace that file unseen)
+# CLINES (the candidate's lines) V (its version) -> 0 when config.toml's family lines are those; 1 + REPLY, the HAND
+# CHANGE text (a pending hand edit, a person's hand switch, config.toml.prev put back: a rollback would replace that
+# file unseen). After a change of the sets it names the steps that keep the candidate too, but only while the last pass's
+# R1 has no rollback verdict (r1.json): with one, the next pass rolls back between those steps
 rb_lines() {
-  local cl next="the next pass tries again"
+  local cl keep= next="the next pass tries again"
   [ "$RB_SAY" = pass ] || next="then run back again"
-  cl=$(family_lines "$CFG") && [ -n "$cl" ] || cl="no readable family lines"
+  cl=$(switched_lines "$CFG") || cl=
+  if sets_changed "$1" "$cl"; then
+    ! jq -e --arg f "$FAMILY" '(.families[$f].verdict // "") != "rollback"' "$PASSDIR/r1.json" > /dev/null 2>&1 \
+      || keep="; to keep runner $2 instead: after that restart, $(build_line "$2"), then \`runner-updater rebuild $FAMILY $2\`"
+    REPLY="$REPLY: a rollback would undo that change unseen, so no rollback window starts; put the candidate's config back (with its sets and its image), restart runscaler on it, and $next$keep"
+    return 1
+  fi
+  [ -n "$cl" ] || cl="no readable family lines"
   [ "$cl" != "$1" ] || return 0
   REPLY="a pending hand edit: config.toml names $cl for $FAMILY, not its candidate's lines ($1): a rollback would replace that file unseen, so no rollback window starts; put the candidate's config back (or check the file), and $next"
   return 1
@@ -1629,7 +1673,7 @@ rb_lines() {
 rb_prev() {
   local pl prev
   prev=$(printf '%s\n' "$ST" | jq -r --arg f "$FAMILY" "$STATE_LINES"' .families[$f].previous | flines' 2> /dev/null)
-  pl=$(family_lines "$KEEPP") && [ -n "$pl" ] || pl="no readable family lines"
+  pl=$(switched_lines "$KEEPP") && [ -n "$pl" ] || pl="no readable family lines"
   if [ -z "$prev" ] || [ "$pl" != "$prev" ]; then
     rb_hold "ROLLBACK FAILED" "$1" "config.toml.prev names $pl for $FAMILY, not the state's previous image (${prev:-none}): the rollback's target is not the config its switch kept, so no rollback window starts"
     return 1
@@ -1665,7 +1709,7 @@ rb_decide() {
     RB_NO=unread RB_WHY="rollback pending: runscaler's unit cannot be read (systemctl --user show runscaler): no rollback window; the next pass tries again"
   elif [ "$UNIT_FILE" != enabled ]; then
     RB_NO=disabled RB_NOCOUNT=1 RB_WHY="rollback pending: CI disabled by a person (runscaler's unit is $UNIT_FILE): no rollback window; R1's verdict stays, and its 2 h start when a person enables the unit again (systemctl --user enable --now runscaler)"
-  elif ! rb_lines "${RB_CAND#* }"; then
+  elif ! rb_lines "${RB_CAND#* }" "${RB_CAND%% *}"; then
     RB_NO=lines RB_NOCOUNT=1 RB_WHY=$REPLY
   elif [ "$UNIT_ACTIVE" = active ]; then
     m=$(stat -c %Y -- "$CFG" 2> /dev/null)
@@ -1792,11 +1836,11 @@ collect() {
   # 5 and the file: the family, the state's candidate, back_until, STOPs and restart
   printf '%s\n' "$ST" | jq -c --argjson before "$(pj "$before")" --argjson after "$(pj "$after")" --arg inode "$inode" \
       --argjson offset "$offset" --arg sha "$psha" --argjson continuous "$cont" --argjson installed "$inst" \
-      --argjson cfg "$js" --arg f "$FAMILY" --arg m "$MAIN_SET" --arg s "$SMALL_SET" '(.families[$f] // {}) as $h
+      --argjson cfg "$js" --arg f "$FAMILY" --arg judged "$JUDGED_SETS" '(.families[$f] // {}) as $h
       | {format: 1, host: "hz", sets: $cfg.sets, proc: {before: $before, after: $after},
          position: {inode: $inode, offset: $offset, sha: $sha}, continuous: $continuous, restart: (.restart // null),
          config: {installed: $installed, lines: $cfg.lines},
-         families: {($f): {provider: "docker", sets: [$m, $s], candidate: ($h.candidate // null),
+         families: {($f): {provider: "docker", sets: ($judged | split(" ")), candidate: ($h.candidate // null),
                            back_until: ($h.back_until // null)}},
          stops: ($h.stops // [])}' > "$d/facts.json" 2> /dev/null || { REPLY="jq could not write $d/facts.json"; return 1; }
 }
@@ -1942,26 +1986,26 @@ latest() {
   return "$rc"
 }
 
-# A B REC: DUE's steps 4 and 5 (ONE copy: DUE on its pass's facts, and retry on config.toml as it reads it: B4b fix 2,
-# review r2 F2): A and B, config.toml's lines of the family's two sets, name ONE image, ONE build record of RUN_USER has
+# LINES REC: DUE's steps 4 and 5 (ONE copy: DUE on its pass's facts, and retry on config.toml as it reads it: B4b fix 2,
+# review r2 F2): LINES, config.toml's of every set (THE SWITCHED SETS), name ONE image, ONE build record of RUN_USER has
 # its digest (NO BASELINE): 1 + REPLY, the line of NO BASELINE, when not. Then DB_CUR (its version: DUE's step 6, the
 # family's current version) and DB_RECORD, and step 5 is a VALUE (W2, the r3 FOLD N-3): 0 when that record's recipe is
 # REC, this release's; 2 + DB_OLDREC (that record's recipe) when it is another. DUE goes on past 2 (M-1: no hold; its
 # recipe line), and retry, which promises a switch only on 0, promises none on 2 (its rule as it was)
 DB_CUR= DB_RECORD= DB_OLDREC=
 due_base() {
-  local a=$1 b=$2 rec=$3 dg
+  local rec=$2 dg
   DB_CUR= DB_RECORD= DB_OLDREC=
-  if [ "$a" = none ] || [ -z "$a" ] || [ "$a" != "$b" ]; then
-    REPLY="STOP NO BASELINE: its sets (${MAIN_SET}, ${SMALL_SET}) do not name one image in config.toml ($a, $b); $(baseline_next)"
+  if ! one_image "$1"; then
+    two_images "$1"; REPLY="STOP NO BASELINE: $REPLY"
     return 1
   fi
-  dg=${a##*@}
+  dg=${ONE_IMAGE##*@}
   if [[ ! $dg =~ ^sha256:[0-9a-f]{64}$ ]] || ! rr_record_of "$BUILDS" "$dg"; then
     if [ "${RR_COUNT:-0}" -gt 1 ]; then
       REPLY="STOP NO BASELINE: $RR_COUNT build records of RUN_USER ($BUILDS) name its image's digest $dg: $RR_WHY; $(baseline_next)"
     else
-      REPLY="STOP NO BASELINE: no build record of RUN_USER ($BUILDS) names its image's digest $dg ($a); $(baseline_next)"
+      REPLY="STOP NO BASELINE: no build record of RUN_USER ($BUILDS) names its image's digest $dg ($ONE_IMAGE); $(baseline_next)"
     fi
     return 1
   fi
@@ -2004,7 +2048,7 @@ due_recipe() {
   echo "$DUE_RECIPE"
 }
 due_steps() {
-  local now=$1 d=$PASSDIR v rec a b cur rc
+  local now=$1 d=$PASSDIR v rec l cur rc
   dnot() { say "pass: $FAMILY is not due: $1"; }
   # 0. a window ran in this pass (its facts are of the pool before it; one window per pass)
   [ -z "$RB_WINDOW" ] || { dnot "a window ran in this pass (one window per pass, and this pass's facts are of the pool before it): the next pass decides"; return 0; }
@@ -2018,9 +2062,10 @@ due_steps() {
   rec=$RR_RECIPE
   # 4. NO BASELINE and 5. the recipe (due_base, ONE copy: DUE and retry), on this pass's facts of config.toml; another
   # recipe (2) holds nothing (W2 M-1): due_recipe's line after DUE's own
-  a=$(jq -r --arg s "$MAIN_SET" '.config.lines[$s] // "none"' "$d/facts.json" 2> /dev/null) || a=none
-  b=$(jq -r --arg s "$SMALL_SET" '.config.lines[$s] // "none"' "$d/facts.json" 2> /dev/null) || b=none
-  due_base "$a" "$b" "$rec"
+  # (the judged sets first, then the config's others: the order of its line)
+  l=$(jq -r --arg judged "$JUDGED_SETS" '.config.lines as $l | ($judged | split(" ")) as $j | $j + ((.sets // []) - $j)
+        | map("\(.)=\($l[.] // "none")") | join(" ")' "$d/facts.json" 2> /dev/null) || l="${MAIN_SET}=none ${SMALL_SET}=none"
+  due_base "$l" "$rec"
   case $? in 0) ;; 2) DUE_REC=$rec ;; *) dnot "$REPLY"; return 0 ;; esac
   cur=$DB_CUR
   # 6. its current version: cur, that record's. 7. the latest release (the first step that asks GitHub)
@@ -2162,7 +2207,7 @@ sw_said() {
 # shortcut close: the switch it waited for is done): RUN_USER's record of config.toml's image names it AND the
 # runscaler that runs started after config.toml's install (the header: an install counts nothing until a restart)
 levels() {
-  local v l a b why p
+  local v l why p
   if printf '%s\n' "$ST" | jq -e --arg f "$FAMILY" 'any((.families[$f].stops // [])[]; .stop == "DISK")' > /dev/null 2>&1 \
      && disk_ok; then
     change_state '.families[$f].stops = [.families[$f].stops[] | select(.stop != "DISK")]' --arg f "$FAMILY"
@@ -2176,16 +2221,15 @@ levels() {
     # runscaler's process FIRST, then the config (facts 1 before 4): a config installed after this read has a later
     # install time, which proves nothing (the safe direction). One read each: proc_now, install_of (install_time)
     p=$(proc_now) || p=none
-    l=$(family_lines "$CFG") || l=
-    a=${l%% *} b=${l#* }; a=${a#*=} b=${b#*=}
-    [[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && [ -n "$a" ] && [ "$a" = "$b" ] && [[ $a =~ @(sha256:[0-9a-f]{64})$ ]] \
+    l=$(switched_lines "$CFG") || l=
+    [[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && one_image "$l" && [[ $ONE_IMAGE =~ @(sha256:[0-9a-f]{64})$ ]] \
       && rr_record_of "$BUILDS" "${BASH_REMATCH[1]}" && ! newer "$v" "$RR_REC_VERSION" || return 0
     UN_INST=$(install_of "$CFG" "$WINDOWS")
     if unstarted "$p" "$UN_INST"; then
       say "pass: STOP NO IDLE (runner $v) stays: config.toml names runner $RR_REC_VERSION's image, but runscaler has not started since its install ($REPLY): the pool runs it only after a restart"
       return 0
     fi
-    why="the pool runs runner $RR_REC_VERSION's image ($a; runscaler started at ${p#* }, after config.toml's install at $UN_INST)"
+    why="the pool runs runner $RR_REC_VERSION's image ($ONE_IMAGE; runscaler started at ${p#* }, after config.toml's install at $UN_INST)"
   fi
   change_state '.families[$f].stops = [.families[$f].stops[] | select(.stop != "NO IDLE")]' --arg f "$FAMILY"
   say "pass: STOP NO IDLE (runner $v) is gone: $why"
@@ -2302,15 +2346,15 @@ do_back() {
   if [ -z "$cand" ]; then
     cv= cl=
     pl=$(printf '%s\n' "$ST" | jq -r --arg f "$FAMILY" "$STATE_LINES"' .families[$f].previous | flines' 2> /dev/null)
-    [ -z "$pl" ] || [ "$(family_lines "$CFG")" != "$pl" ] \
+    [ -z "$pl" ] || [ "$(switched_lines "$CFG")" != "$pl" ] \
       || back_refuse "back $FAMILY: config.toml names $(printf '%s\n' "$pl" | tr ' ' '\n' | sed 's/^[^=]*=//' | sort -u | paste -sd ' ' -) already, its previous image: nothing to go back to"
   fi
   # THE ROLLBACK'S PRECONDITIONS ON THE FILES, as the pass's (the Studio's ru_rb_hand for back too)
-  if [ -n "$cl" ] && ! rb_lines "$cl"; then rb_hold "HAND CHANGE" "$cv" "$REPLY"; back_outage; exit 1; fi
+  if [ -n "$cl" ] && ! rb_lines "$cl" "$cv"; then rb_hold "HAND CHANGE" "$cv" "$REPLY"; back_outage; exit 1; fi
   rb_prev "$cv" || { back_outage; exit 1; }
   # the version it leaves: the candidate's; with none, RUN_USER's ONE build record of the image config.toml names
   v=$cv
-  if [ -z "$v" ] && img=$(family_lines "$CFG") && [[ $img =~ @(sha256:[0-9a-f]{64}) ]] && rr_record_of "$BUILDS" "${BASH_REMATCH[1]}"; then
+  if [ -z "$v" ] && img=$(switched_lines "$CFG") && [[ $img =~ @(sha256:[0-9a-f]{64}) ]] && rr_record_of "$BUILDS" "${BASH_REMATCH[1]}"; then
     v=$RR_REC_VERSION
   fi
   w0=$WROTE
@@ -2361,7 +2405,7 @@ rejected_empty() {
 # DUE's "waits for RUN_USER's build" text and RUN_USER's `build V` line (PLAN D7 :384-386: retry starts nothing; DUE's
 # next pass switches once that record is there); any other, or when DUE's choice cannot be read: only the clear
 do_retry() {
-  local now core facts out rc n idx acc why cv vs v rec rf rej cur fl a b dc
+  local now core facts out rc n idx acc why cv vs v rec rf rej cur fl dc
   load_state
   RB_SAY="retry $FAMILY"
   ! window_open || BACK_RAN=1
@@ -2429,9 +2473,8 @@ do_retry() {
       # though DUE goes on past it), its step 7's latest release as the last pass read it
       # (due_choice: local state, retry itself asks GitHub nothing) and its step 10 (newer than that record's version). No line
       # promises a switch of any other release, nor of any when one of them cannot be read: then only the clear
-      cur= dc= fl=$(family_lines "$CFG") || fl=
-      a=${fl%% *} b=${fl#* }; a=${a#*=} b=${b#*=}
-      if due_base "${a:-none}" "${b:-none}" "$rec" && due_choice; then cur=$DB_CUR dc=$REPLY; fi
+      cur= dc= fl=$(switched_lines "$CFG") || fl=
+      if due_base "$fl" "$rec" && due_choice; then cur=$DB_CUR dc=$REPLY; fi
       for v in $vs; do
         [ "$v" != "$cv" ] && [[ $v =~ ^${VERSION_RE}$ ]] && [ -n "$cur" ] && [ "$v" = "$dc" ] && newer "$v" "$cur" || continue
         rr_record "$BUILDS" "$v" "$rec" && continue
@@ -2465,15 +2508,19 @@ do_retry() {
 # but no runscaler is proven to run (unstarted: B4b fix 1, opus F1): switch-now's target (up's shortcut with --now
 # restarts runscaler into it); rebuild's REFUSE names switch-now (rebuild never skips idle, so it restarts nothing)
 cmd_target() {
-  local varg=$1 cand cv cl fl a b p=none dg=
+  local varg=$1 cand cv cl fl a p=none dg=
   CT_V= CT_D= CT_KP=0 CT_HOW=
-  fl=$(family_lines "$CFG") || fl=
-  a=${fl%% *} b=${fl#* }; a=${a#*=} b=${b#*=}
-  [ -n "$a" ] && [ "$a" = "$b" ] && [[ $a =~ @(sha256:[0-9a-f]{64})$ ]] && dg=${BASH_REMATCH[1]}
+  fl=$(switched_lines "$CFG") || fl=
+  a=${fl%% *} a=${a#*=}
+  one_image "$fl" && [[ $ONE_IMAGE =~ @(sha256:[0-9a-f]{64})$ ]] && dg=${BASH_REMATCH[1]}
   cand=$(printf '%s\n' "$ST" | jq -r --arg f "$FAMILY" "$STATE_LINES"' .families[$f].candidate // empty
            | "\(.version) \(.lines | flines)"' 2> /dev/null)
   if [ -n "$cand" ]; then
     cv=${cand%% *} cl=${cand#* }
+    if sets_changed "$cl" "$fl"; then
+      REPLY="$REPLY: a window now would replace config.toml unseen; put the candidate's config back (with its sets and its image), restart runscaler on it, then \`runner-updater $cmd $FAMILY $cv\`"
+      return 1
+    fi
     if [ "$fl" != "$cl" ]; then
       REPLY="hz-docker has an open candidate (runner $cv) whose lines config.toml does not run (it names ${fl:-no readable family lines}): a window now would replace that file unseen; put the candidate's config back (\`runner-updater status\` names the STOP that says why), then \`runner-updater $cmd $FAMILY $cv\`"
       return 1
@@ -2483,6 +2530,9 @@ cmd_target() {
       return 1
     fi
     CT_V=$cv CT_KP=1 CT_HOW="the open candidate's version (config.toml.prev, its \`back\` config, is kept: --keep-prev)"
+  elif [ -n "$fl" ] && ! one_image "$fl"; then
+    two_images "$fl"; REPLY="STOP NO BASELINE: $REPLY"
+    return 1
   elif [ -n "$dg" ] && rr_record_of "$BUILDS" "$dg"; then
     if [ -n "$varg" ] && [ "$varg" != "$RR_REC_VERSION" ]; then
       REPLY="$cmd switches the version config.toml names, runner $RR_REC_VERSION (RUN_USER's build record of its image: \`runner-updater $cmd $FAMILY $RR_REC_VERSION\`), never runner $varg: a newer release is the pass's to switch (DUE)"
@@ -2594,8 +2644,8 @@ sn_ended() {
 # fix 1, opus F2); else `pool-image.sh recover --unattended --now` (THE IDLE RESTART with no pair; every other
 # reason RECOVER keeps a journal open stays: then its line, exit 1); an open switch journal RECOVER FIRST ended: "done"
 # only when its TARGET runs (sn_ended), and no `up`. Else: one restart per run; OFF -> REFUSE; (b) a held NO IDLE of V:
-# `up --unattended V D --now` with its detail.digest (a VERSION of another version, or an open candidate: REFUSE); the
-# close drops NO IDLE (E-8); (c) else rebuild's target (cmd_target) with --now, and --keep-prev when an open
+# `up --unattended V D --now` with its detail.digest (a VERSION of another version, an open candidate, or sets that do
+# not name one image: REFUSE); the close drops NO IDLE (E-8); (c) else rebuild's target (cmd_target) with --now, and --keep-prev when an open
 # candidate's lines run; nothing to switch to: REFUSE "nothing waits for idle"; config.toml names the target already and
 # no runscaler is proven to run it: up's shortcut with --now restarts runscaler into it (B4b fix 1, opus F1). DISK
 # checked before a window (a REFUSE)
@@ -2643,6 +2693,8 @@ do_switch_now() {
       || back_refuse "$RB_SAY: STOP NO IDLE holds runner $v: switch-now switches that release (\`runner-updater switch-now $FAMILY $v\`), never runner $VARG"
     c=$(printf '%s\n' "$ST" | jq -r --arg f "$FAMILY" '.families[$f].candidate.version // empty')
     [ -z "$c" ] || back_refuse "$RB_SAY: one open release per family: hz-docker has an open candidate (runner $c), and its STOP NO IDLE (runner $v) waits for the next pass, which drops it"
+    c=$(switched_lines "$CFG") || c=
+    if [ -n "$c" ] && ! one_image "$c"; then two_images "$c"; back_refuse "$RB_SAY: no window: $REPLY"; fi
     disk_ok || back_refuse "$RB_SAY: no window: STOP DISK: $DISK_WHY"
     CT_V=$v CT_D=$d CT_HOW="the release of its STOP NO IDLE"
     cmd_switch --now

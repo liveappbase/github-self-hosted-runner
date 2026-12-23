@@ -104,7 +104,7 @@
 #       It runs before ONE RUN AT A TIME's lock (which it never takes, so it writes no file) and changes nothing. It
 #       reads, in this order: runscaler's unit (runner-facts.sh's unit_read), THE RUNNING BINARY, THE STEP'S STAMP
 #       (below), the log (runner.log.1, runscaler's one older file, when a rotation left one, then runner.log: one awk
-#       read), THE RUNS RULE (runner-facts.sh's `runs`: two /healthz reads 3 s apart that list both sets, with the same
+#       read), THE RUNS RULE (runner-facts.sh's `runs`: two /healthz reads 3 s apart that list every set, with the same
 #       process before and after, kept in memory: no file), the unit again, and the clock. It prints the process (pid,
 #       start, which runscaler), whether it serves, and the last three RECORDS since the start (a record: runscaler's
 #       log time, then a level column of either width, v0.9.5's or v0.10's and later; since the start: its time at or
@@ -175,7 +175,7 @@
 # refuses and names its pid.
 # Then, up, back and runscaler: the restart. restart() re-reads the start time just before it restarts, so it never
 # restarts a process that already runs this config.toml (and, in THE RUNSCALER STEP, VERSION's binary: runs_this). If
-# runscaler already runs it, no restart; a unit that is down is started at once; else wait up to 10 min for both sets
+# runscaler already runs it, no restart; a unit that is down is started at once; else wait up to 10 min for every set
 # to be quiet (no runner, no job), then up to 60 min more for a moment with no runner in its idle phase, then restart
 # (SIGTERM = drain: a running job finishes first, up to 70 min) -> READY within 10 min -> name any job a restart cut
 # (the runner.log records since config.toml's install, each with its log time: one an earlier run named reads as old).
@@ -235,7 +235,7 @@
 #   journal's EFFECT: NO EFFECT, NO TARGET (review r2, codex F3): in a journal with no window `rename-start` the window
 #   installed nothing, so a config.toml with the TARGET's content is a person's file: other, never target-*.
 # up --unattended: (1) the window's start and runscaler's process (systemd's MainPID and ActiveEnterTimestamp, one read);
-#   FAMILY LINES (config.toml's two sets name ONE image, the old image, which the registry must still serve: the
+#   FAMILY LINES (config.toml's sets name ONE image, the old image, which the registry must still serve: the
 #   rollback's; DIGEST's image already: nothing to switch, config.toml.prev kept as it is: done, `running`, when, checked
 #   ONCE after the `config-sha` line, config.toml is still `config-sha` naming DIGEST's image and runscaler RUNS since
 #   its install, else `end`, but with --now THE SHORTCUT'S RESTART when config.toml is still that file and no
@@ -609,7 +609,7 @@ PROCFS=/proc
 STATE=$HOME/.local/state/runner-updater; J=$STATE/window; WINDOWS=$STATE/windows; KEEPP=$R/config.toml.prev; CORE=$B/core
 CORECOPY=$STATE/pass/state.json   # THE CORE STATE COPY (the header): the updater's, written before its switch; up's idle pair reads it
 # What 03 runs, and what it installs from ~/build before it validates, by sha256 (the header says why).
-PINS="$S03=96a4d9e4746f3ddbc78a24355007f90c91529ad21064bf74124a4b85c52f3b12
+PINS="$S03=f7ac28825ded029f7ae5178912a35048b027e248fe657ff5106b26d740fec64f
 $B/bin/runner-start=768964c1a4b03ef3efec963f6076f3129e14c11a1b79d5b649f18cd5f194fac6
 $B/bin/pool-ready=b0bdac8b19f4e70c130a6bb7f4cac2507b9211c7c103d6be7a70c03706e32d71
 $B/bin/validate-class=08fc9691e1d34ff941a8e0c3e965509486e8d24423609ca3fc4413e49d0bac69
@@ -1003,7 +1003,7 @@ END {
   if [ -n "$rsn" ]; then name=$(rs_name "$rsn") bin="sha256 ${rsn:0:12}"; else name="a binary this check cannot read ($PROCFS/$pid/exe)" bin="one this check cannot read"; fi
   w=$name; [[ $w == *"(sha256 "* ]] || w="$w${rsn:+ (sha256 ${rsn:0:12})}"   # rs_name names an unknown one's sha256
   echo "process: pid $pid, started $s UTC: $w"
-  if [ "$serves" = 1 ]; then echo "serves: /healthz lists both sets ($SETS) on two reads 3 s apart"; else echo "serves: no: $RUNS_WHY"; fi
+  if [ "$serves" = 1 ]; then echo "serves: /healthz lists every set ($SETS) on two reads 3 s apart"; else echo "serves: no: $RUNS_WHY"; fi
   if [ "$got" = 1 ]; then
     while IFS= read -r l; do
       case $l in
@@ -1466,7 +1466,7 @@ ushortcut() {   # INSTALL IMAGE: THE SHORTCUT'S RESTART (the header; B4b fix 1):
 un_up() {
   local cur new n rc cls out f p m rb rbw inst
   ujs process "$(proc_now)"
-  cur=$(image_of "$CFG") || ustop "check failed" "config.toml does not name ONE runner image for both sets ($SETS): read $CFG"
+  cur=$(image_of "$CFG") || ustop "check failed" "config.toml does not name ONE runner image for every set ($SETS): read $CFG"
   ujs old "$cur"
   sha_of "$CFG"; CSHA=$REPLY; ujs config-sha "$CSHA"
   new=localhost:${REGISTRY_PORT}/${IMAGE_NAME}@$DIGEST
@@ -1496,7 +1496,7 @@ un_up() {
   # the rollback this window keeps: config.toml's image, or with --keep-prev config.toml.prev's (B3 review r1, Opus F2)
   rb=$cur rbw="the image the pool runs now"
   if [ "$KEEPPREV" = 1 ]; then
-    rb=$(image_of "$KEEPP") || ustop "check failed" "--keep-prev: $KEEPP does not name ONE runner image for both sets ($SETS), so it is no rollback this window can keep: read it"
+    rb=$(image_of "$KEEPP") || ustop "check failed" "--keep-prev: $KEEPP does not name ONE runner image for every set ($SETS), so it is no rollback this window can keep: read it"
     rbw="config.toml.prev's image (--keep-prev: the rollback's)"
   fi
   pulls "$rb"; case $? in
@@ -1571,9 +1571,9 @@ un_back() {
   ujs target-version "$v"
   ujs process "$(proc_now)"
   { [ -f "$KEEPP" ] && [ ! -L "$KEEPP" ]; } || ustop "ROLLBACK FAILED" "there is no rollback config $KEEPP (the backup of the switch to undo): nothing to go back to. Read $CFG and the closed window journals in $WINDOWS"
-  tgt=$(image_of "$KEEPP") || ustop "ROLLBACK FAILED" "$KEEPP does not name ONE runner image for both sets: read it"
+  tgt=$(image_of "$KEEPP") || ustop "ROLLBACK FAILED" "$KEEPP does not name ONE runner image for every set: read it"
   # `old` is what it is in up: the image config.toml names at the window's start (the target's is in `target`)
-  cur=$(image_of "$CFG") || ustop "ROLLBACK FAILED" "config.toml does not name ONE runner image for both sets ($SETS), so it is no config an updater's switch installed: read $CFG"
+  cur=$(image_of "$CFG") || ustop "ROLLBACK FAILED" "config.toml does not name ONE runner image for every set ($SETS), so it is no config an updater's switch installed: read $CFG"
   ujs old "$cur"
   sha_of "$CFG"; CSHA=$REPLY; ujs config-sha "$CSHA"
   # THE UNIT (operator (1), 11-05): ENABLED means CI on. Not enabled: a person's, no restart. Enabled and down (inactive
@@ -1610,7 +1610,7 @@ un_back() {
   sha_of "$KEEPP"; [ "$REPLY" = "$TSHA" ] || ustop "ROLLBACK FAILED" "the copy $STAGED is not $KEEPP"
   # the COPY is what is validated and installed, so the rollback's lines are checked on it (a copy is checked after it
   # is made): ONE image, the one the registry was asked for, and config.toml's other lines
-  [ "$(image_of "$STAGED")" = "$tgt" ] || ustop "ROLLBACK FAILED" "$KEEPP changed during the rollback window: its copy $STAGED does not name ${tgt}, the image the registry was asked for, for both sets. Read it"
+  [ "$(image_of "$STAGED")" = "$tgt" ] || ustop "ROLLBACK FAILED" "$KEEPP changed during the rollback window: its copy $STAGED does not name ${tgt}, the image the registry was asked for, for every set. Read it"
   rr_same_but_image "$STAGED" "$CFG" || ustop "ROLLBACK FAILED" "config.toml differs from the rollback $KEEPP in more than the runner-image lines (sets or numbers changed since the switch): the rollback would undo that too. Compare the two"
   for n in 1 2 3; do
     out=$WDIR/validate-pre-$n.out
@@ -2290,11 +2290,11 @@ if ! flock -n 8; then   # RECOVER waits for a person's run (D-h): it reads and c
 fi
 printf '%s\n' "$$" > "$LOCK"
 [ "$UN" = 0 ] || unattended
-cur=$(image_of "$CFG") || die "config.toml does not name ONE runner image for both sets: read it first; nothing changed"
+cur=$(image_of "$CFG") || die "config.toml does not name ONE runner image for every set: read it first; nothing changed"
 
 if [ "$MODE" = accept ]; then
   [ -e "$KEEPC" ] || { ok "no rollback is kept: there is no open release to accept"; exit 0; }
-  kept=$(image_of "$KEEPC") || die "$KEEPC does not name ONE runner image for both sets: read it; nothing changed"
+  kept=$(image_of "$KEEPC") || die "$KEEPC does not name ONE runner image for every set: read it; nothing changed"
   [ "$kept" != "$cur" ] || die "config.toml runs $cur, the rollback's own image: after a back there is nothing to accept; nothing changed"
   started_after || die "runscaler has not restarted since config.toml was installed, so $cur has not run a job yet: run pool-image.sh up again first; nothing changed"
   rm -f "${KEEPC:?}" || die "could not remove $KEEPC"
@@ -2384,7 +2384,7 @@ if [ "$MODE" = up ]; then
   ok "build record of runner $VERSION: $new (the registry serves it; runner $v)"
   if [ "$cur" != "$new" ]; then
     if [ -e "$KEEPC" ]; then
-      kept=$(image_of "$KEEPC") || die "$KEEPC does not name ONE runner image for both sets: read it; nothing changed"
+      kept=$(image_of "$KEEPC") || die "$KEEPC does not name ONE runner image for every set: read it; nothing changed"
       [ "$kept" = "$cur" ] || die "config.toml runs $cur, but an earlier up kept $kept as the rollback, so that release is still open. If $cur works, run pool-image.sh accept first; if not, run pool-image.sh back first. Nothing changed"
     elif [ "$(systemctl --user is-active runscaler 2> /dev/null 8>&- 9>&-)" = active ] && ! started_after; then
       # No rollback yet, so this keeps config.toml as one: it must be the config runscaler RUNS (a bare 03 run
@@ -2422,7 +2422,7 @@ if [ "$MODE" = up ]; then
   fi
 elif [ "$MODE" = back ]; then
   [ -e "$KEEPC" ] || die "no $KEEPC: there is no open release to roll back (accept removed it, or up never ran); nothing changed"
-  old=$(image_of "$KEEPC") || die "$KEEPC does not name ONE runner image for both sets: read it; nothing changed"
+  old=$(image_of "$KEEPC") || die "$KEEPC does not name ONE runner image for every set: read it; nothing changed"
   # THE CONFIG COMPARE and BACK'S PAIR GUARD (the header): runner-release.sh's
   # shellcheck source=runner-release.sh
   . "$B/setup/runner-release.sh" || die "cannot read $B/setup/runner-release.sh (is this release's linux-docker/ ~/build?): nothing changed"
