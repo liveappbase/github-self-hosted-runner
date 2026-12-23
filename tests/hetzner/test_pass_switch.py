@@ -223,8 +223,25 @@ def healthz4(**over):
     return h
 
 
+def pool4(test):
+    """A Pool of four sets (no production yet): test_dind_render's Docker host (its set is EXTRA1) plus a plain EXTRA2."""
+    return docker_host(test, CONF + 'EXTRA2_SET=%s\nEXTRA2_LABEL=%s\n' % (EXTRA, EXTRA),
+                       dict(CONCURRENT=NUMS['CONCURRENT'] + 2, EXTRA2_MAX=2, EXTRA2_CPU=3, EXTRA2_MEMORY=3072))
+
+
+def lines_of(text):
+    """{set: its runner-image} of a config's text, read line by line."""
+    out, name = {}, None
+    for l in text.splitlines():
+        if l.startswith('name = "'):
+            name = l.split('"')[1]
+        elif l.startswith('runner-image = "'):
+            out[name] = l.split('"')[1]
+    return out
+
+
 class G4(G):
-    """G's rig on a pool of four sets: test_dind_render's Docker host (its Docker set is EXTRA1) plus a plain EXTRA2."""
+    """G's rig on a pool of four sets."""
     SETS = 4
 
     def __init__(self, test, hz=None, **kw):
@@ -233,18 +250,10 @@ class G4(G):
         self.after = self.before.replace(ref(OLD), ref(NEW))
 
     def pool(self, test):
-        return docker_host(test, CONF + 'EXTRA2_SET=%s\nEXTRA2_LABEL=%s\n' % (EXTRA, EXTRA),
-                           dict(CONCURRENT=NUMS['CONCURRENT'] + 2, EXTRA2_MAX=2, EXTRA2_CPU=3, EXTRA2_MEMORY=3072))
+        return pool4(test)
 
     def lines(self):
-        """{set: its runner-image} of config.toml, read line by line."""
-        out, name = {}, None
-        for l in self.p.config().splitlines():
-            if l.startswith('name = "'):
-                name = l.split('"')[1]
-            elif l.startswith('runner-image = "'):
-                out[name] = l.split('"')[1]
-        return out
+        return lines_of(self.p.config())
 
     def restarts(self):
         return tuple(len(self.calls(v)) for v in ('stop', 'start', 'restart'))

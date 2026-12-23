@@ -22,6 +22,7 @@ import subprocess
 import unittest
 
 from tests.hetzner.support import REPO, Pool, Sandbox, digest, needs_container, ref, tarball
+from tests.hetzner.test_pass_switch import ALL, DOCKER, EXTRA, healthz4, lines_of, pool4
 
 V = '2.339.0'
 OLDV = '2.338.2'
@@ -110,6 +111,128 @@ class UpHoldsEverySet(unittest.TestCase):
                 self.assertIn('pool.env does not hold the numbers config.toml runs', r.stdout)
                 self.assertFalse(os.path.lexists(g.keep))
                 self.assertEqual(g.p.images(), [ref(OLD)] * 3)
+
+
+@needs_container
+class FourSets(unittest.TestCase):
+    """A person's release on a pool of a main, a small, an extra and a Docker set (test_pass_switch's pool4): `up`,
+    `accept` and `back` change the runner-image lines of all four sets and nothing else, with one restart each; the
+    restart waits for every set, and a set that names another image stops each of the three commands."""
+
+    def rig(self, hz=None):
+        g = Rig.__new__(Rig)
+        g.test = self
+        g.p = p = pool4(self)
+        p.docker['versions'] = {ref(OLD): OLDV + '\n', ref(NEW): V + '\n'}
+        p.curl.update(served=[OLD, NEW], healthz=hz or healthz4())
+        p.production(OLD, sets=4)
+        p.record(V, NEW)
+        p.record(OLDV, OLD)
+        g.keep = p.rpath('config.toml.pre-image')
+        g.before = p.config()
+        g.after = g.before.replace(ref(OLD), ref(NEW))
+        self.assertEqual(lines_of(g.before), dict.fromkeys(ALL, ref(OLD)), 'the premise: four sets, one image')
+        return g
+
+    def ran(self, g, r, config, restarts, image):
+        """The command passed: every set names IMAGE, config.toml is CONFIG byte for byte, RESTARTS so far, and the
+        process that runs started after config.toml was installed."""
+        self.assertEqual(r.returncode, 0, r.stdout[-3000:] + r.stderr)
+        self.assertEqual(lines_of(g.p.config()), dict.fromkeys(ALL, ref(image)))
+        self.assertEqual(g.p.config(), config)
+        u = g.p.unit_now()
+        self.assertEqual((u.get('restarts', 0), u.get('stops', 0), u.get('starts', 0)), (restarts, 0, 0))
+        self.assertGreater(u['start'], int(os.stat(g.p.rpath('config.toml')).st_mtime))
+
+    def test_up_then_back_change_all_four_sets_and_put_them_back(self):
+        """After the back there is nothing to accept, and a second back changes nothing."""
+        g = self.rig()
+        self.ran(g, g.up(), g.after, 1, NEW)
+        self.assertEqual(g.p.read(g.keep), g.before)
+        r = g.p.pool('back')
+        self.ran(g, r, g.before, 2, OLD)
+        self.assertIn('POOL IMAGE DONE (back): ' + ref(OLD), r.stdout)
+        r = g.p.pool('accept')
+        self.assertEqual(r.returncode, 1, r.stdout[-3000:] + r.stderr)
+        self.assertIn('after a back there is nothing to accept', r.stdout)
+        self.ran(g, g.p.pool('back'), g.before, 2, OLD)
+
+    def test_up_then_accept_and_the_way_back_after_it_is_an_up(self):
+        """accept restarts nothing and removes the kept rollback, so `back` refuses; the old image comes back with an
+        `up` of its version, from its own build record."""
+        g = self.rig()
+        self.ran(g, g.up(), g.after, 1, NEW)
+        r = g.p.pool('accept')
+        self.ran(g, r, g.after, 1, NEW)
+        self.assertIn('POOL IMAGE ACCEPTED: ' + ref(NEW), r.stdout)
+        self.assertFalse(os.path.lexists(g.keep))
+        r = g.p.pool('back')
+        self.assertEqual(r.returncode, 1, r.stdout[-3000:] + r.stderr)
+        self.assertIn('there is no open release to roll back', r.stdout)
+        self.assertEqual(g.p.config(), g.after)
+        self.assertEqual(g.p.unit_now()['restarts'], 1)
+        self.ran(g, g.p.pool('up', OLDV), g.before, 2, OLD)
+
+    def test_the_restart_waits_for_a_busy_extra_or_docker_set(self):
+        """The two judged sets are idle, one other set runs a job on the first read: `up` (then `back`) restarts only
+        after a wait of 15 s and two more reads that show every set quiet."""
+        for busy in (EXTRA, DOCKER):
+            for mode in ('up', 'back'):
+                with self.subTest(busy=busy, mode=mode):
+                    g = self.rig()
+                    if mode == 'back':
+                        self.ran(g, g.up(), g.after, 1, NEW)
+                    g.p.fake_clock()
+                    g.p.curl['healthz_seq'] = [healthz4(**{busy: {'busy': 1}}), healthz4()]
+                    n = len(g.p.events())
+                    r = g.up() if mode == 'up' else g.p.pool('back')
+                    self.assertEqual(r.returncode, 0, r.stdout[-3000:] + r.stderr)
+                    ev = g.p.events()[n:]
+                    stopped = [i for i, e in enumerate(ev) if re.fullmatch(r'process [0-9]+ stopped', e)]
+                    self.assertEqual(len(stopped), 1, ev)
+                    waits = [e for e in ev[:stopped[0]] if e in ('healthz read', 'sleep 15', 'sleep 3')]
+                    self.assertEqual(waits, ['healthz read', 'sleep 15', 'healthz read', 'sleep 3', 'healthz read'])
+
+    def test_a_long_job_on_the_docker_set_is_drained_only_with_no_idle_runner_anywhere(self):
+        """The Docker set is busy for more than 10 min, with a runner in its idle phase: `up` says that it waits, and
+        restarts once, at the first two reads with no idle runner on any set (the restart's drain lets the job end)."""
+        g = self.rig()
+        g.p.fake_clock()
+        g.p.curl['healthz_seq'] = [healthz4(**{DOCKER: {'busy': 1, 'idle': 1}})] * 42 + [healthz4(**{DOCKER: {'busy': 1}})]
+        r = g.up()
+        self.assertEqual(r.returncode, 0, r.stdout[-3000:] + r.stderr)
+        self.assertIn('WAIT jobs still run after 10 min', r.stdout)
+        self.assertNotIn('WAIT no moment', r.stdout)
+        ev = g.p.events()
+        stopped = [i for i, e in enumerate(ev) if re.fullmatch(r'process [0-9]+ stopped', e)]
+        self.assertEqual(len(stopped), 1)
+        self.assertEqual(ev[:stopped[0]].count('healthz read'), 44)
+        self.assertEqual(g.p.config(), g.after)
+
+    def test_one_other_set_on_another_image_stops_up_accept_and_back(self):
+        """config.toml, or the kept rollback, with another image in the extra or the Docker set alone (a hand edit):
+        refused, nothing changed, no restart."""
+        other = ref(REF)
+        for name in (EXTRA, DOCKER):
+            for mode, where in (('up', 'config.toml'), ('accept', 'config.toml'), ('back', 'config.toml'),
+                                ('back', 'config.toml.pre-image')):
+                with self.subTest(set=name, mode=mode, where=where):
+                    g = self.rig()
+                    if mode != 'up':
+                        self.ran(g, g.up(), g.after, 1, NEW)
+                    text = g.p.config(where)
+                    head, tail = text.split('name = "%s"\n' % name)
+                    image = lines_of(text)[name]
+                    text = head + 'name = "%s"\n' % name + tail.replace(image, other, 1)
+                    self.assertEqual(lines_of(text), dict(lines_of(g.p.config(where)), **{name: other}))
+                    g.p.write(g.p.rpath(where), text, 0o600)
+                    files = {f: g.p.config(f) for f in ('config.toml', 'config.toml.pre-image')}
+                    n = g.p.unit_now().get('restarts', 0)
+                    r = g.up() if mode == 'up' else g.p.pool(mode)
+                    self.assertEqual(r.returncode, 1, r.stdout[-3000:] + r.stderr)
+                    self.assertIn('does not name ONE runner image', r.stdout)
+                    self.assertEqual({f: g.p.config(f) for f in files}, files)
+                    self.assertEqual(g.p.unit_now().get('restarts', 0), n)
 
 
 @needs_container
