@@ -91,7 +91,7 @@ jobs:
     # keeps t's 10.0): by their local times on the slower image of each x 1.35 (test_token_rotate 97 s on 26.04,
     # test_token_restart 118 s on 24.04), plus 20 s of job, 5.2 min.
     # The cells of a pool with extra sets took [o-q][!n] past 12 min, so test_pass_switch.py has its own part, test_pa*.py.
-    # Each estimate (the slower image's local time x 1.35, plus 20 s of job): test_pa 9.6, [o-q][!an] 9.9 min.
+    # Each estimate (the slower image's local time x 1.35, plus 20 s of job): test_pa 11.5, [o-q][!an] 9.9 min.
     timeout-minutes: 30
     container: ${{ matrix.image }}
     strategy:
