@@ -24,7 +24,25 @@ import time
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 HOST_PATHS = ('/Users/ci', '/tmp/runner.lock', '/usr/local/libexec/liveapp-ci')
 SYSTEM_PATH = '/usr/bin:/bin:/usr/sbin:/sbin'
+# runscaler takes the config's type from its file name's extension and reads only .toml: a stub that stands for it runs
+# this, $cfg the CONFIG it was given, and so answers as the real binary does (wrong_type: its line, exit 1;
+# test_validate_class.py's live cell holds the two to each other)
+TOML_ONLY = '''if [[ $cfg != *.toml ]]; then
+  print -r -- "failed to read config file: Unsupported Config Type \\"${cfg:e}\\""; exit 1
+fi
+'''
 LOCK_WAIT = 120   # seconds a lock holder waits for its lock (hold_lock): well over wait_for's 60 s
+
+
+def bad_name(config):
+    """runner-start's own line for such a CONFIG: it refuses it before it runs runscaler"""
+    return ("runner-start: REFUSE CONFIG's name must end in .toml (runscaler takes the config type from the extension): "
+            "'%s'" % config)
+
+
+def wrong_type(ext):
+    """runscaler's line for a config whose name ends in .EXT, not .toml"""
+    return 'failed to read config file: Unsupported Config Type "%s"' % ext
 
 
 def _rmtree(path):

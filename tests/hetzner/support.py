@@ -746,6 +746,8 @@ def say(text, rc):
 if a[:1] == ['version']:
     say('runscaler (a test substitute)\n', 0)
 if a[:1] == ['validate']:
+    if not conf.endswith('.toml'):   # runscaler takes the config's type from the extension, and reads no other
+        say('failed to read config file: Unsupported Config Type "%s"\n' % os.path.splitext(conf)[1][1:], 1)
     with open(conf) as f:
         if 'log-level = "liveapp-bogus"' in f.read():
             say('  ✗ global config: log-level must be one of debug, info, warn, error\nError: validation failed\n', 1)

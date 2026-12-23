@@ -93,6 +93,8 @@ class TestRollback(unittest.TestCase):
         self.assertEqual(k[-5:], ['running', 'stop', 'pin-rule', 'state-write', 'closed'])
         self.assertEqual(w.value('state-write'), 'rolled')
         self.assertEqual(w.validates()[0][2], sha(old))          # PRE-VALIDATE read the TARGET
+        self.assertEqual(sorted(n for n in os.listdir(os.path.dirname(w.value('backup'))) if n.startswith('config.')),
+                         ['config.backup.toml', 'config.target.toml'])   # names runscaler reads
         f = w.family()
         self.assertEqual((f['candidate'], f['previous'], f['back_until'], f['rejected']), (None, None, None, [V2]))
         (s,) = f['stops']

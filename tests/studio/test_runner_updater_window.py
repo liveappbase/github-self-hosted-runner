@@ -26,7 +26,7 @@ import time
 import unittest
 from unittest import mock
 
-from tests.studio.support import group_gone
+from tests.studio.support import bad_name, group_gone
 from tests.studio.test_runner_updater import BACKGROUND, FIX, HEALTHZ, IMG, IMG2, P, Rig, config, proc_line, read_text
 from tests.studio.test_runner_updater_state import Paths, fam, lib_run, lines_of, state, stop
 from tests.studio import test_golden_build as gb
@@ -104,6 +104,7 @@ cfg=${2:-$C}
 [[ -f $S/validate-prehook.$n ]] && source $S/validate-prehook.$n   # before it reads the config
 print -r -- "$n ${2:-configured} $(/usr/bin/shasum -a 256 < $cfg | /usr/bin/cut -c1-64)" >> $S/validate.calls
 [[ -f $S/validate-hook.$n ]] && source $S/validate-hook.$n
+if [[ $cfg != *.toml ]]; then print -u2 -r -- "''' + bad_name('$cfg') + '''"; exit 1; fi
 spec=$S/validate; [[ -f $S/validate.$n ]] && spec=$S/validate.$n
 read rc fix < $spec
 /bin/cat $fix
@@ -250,6 +251,24 @@ class Win:
         sb.stub('sw_vers', 'print -r -- %s.0' % gb.MAJOR)
         sb.write(os.path.join(self.scn, 'guest-runner-version'), V0 + '\n')
 
+    def real_gate_whose_clone_fails(self):
+        """the REAL golden-gate, with a tart whose `clone` fails: it says STOP, then its EXIT trap says what it deleted"""
+        sb, r = self.sb, self.r
+        tart = sb.stub('gate-tart', '[[ $1 != (clone|stop) ]] || exit 1\nexec %s "$@"' % sb.path('fake', 'tart'),
+                       folder=sb.path('fake'))
+        sb.copy_script('bin/golden-gate', [
+            ('REAL=/Users/ci/Applications/tart.app/Contents/MacOS/tart', 'REAL=' + tart),
+            ('REALRUN=/Users/ci/bin/real-run', 'REALRUN=' + sb.path('fake', 'real-run')),
+            ('LOCK=/tmp/runner.lock', 'LOCK=' + r.lock),
+            ('FLAG=/Users/ci/.config/runner/enabled', 'FLAG=' + r.flag),
+            ('LOGDIR=/Users/ci/Library/Logs/mac-runner', 'LOGDIR=' + r.logdir),
+            ('HOME=/Users/ci ', 'HOME=%s ' % sb.home),
+        ], allow=['#   /Users/ci/bin/golden-gate '])
+
+    def output(self, name):
+        """the lines of the window's NAME (build.out, gate.out)"""
+        return lines_of(os.path.join(self.r.statedir, 'windows', self.windows()[0] + '.d', name))
+
     # scenario
     def put(self, name, value=''):
         self.sb.write(os.path.join(self.scn, name), '%s\n' % value if value != '' else '')
@@ -395,7 +414,7 @@ class TestRebuild(unittest.TestCase):
         self.assertGreater(int(at), mtime)
         self.assertEqual(w.calls('golden-gate'), [[out, '--journal', w.u.window]])
         self.assertEqual([v[1] for v in w.validates()], [w.value('backup'), w.r.sb.path(
-            'state', 'runner-updater', 'windows', w.windows()[0] + '.d', 'config.toml.target'), 'configured'])
+            'state', 'runner-updater', 'windows', w.windows()[0] + '.d', 'config.target.toml'), 'configured'])
         self.assertIn('\nrunner-updater: family %s: host pin %s\n' % (FAM, V0), w.status())
 
     def test_rebuild_adopts_the_version_golden_build_logged_for_a_hand_built_image(self):
@@ -748,6 +767,28 @@ class TestAfterDisable(unittest.TestCase):
         self.back(w, 'build: golden-build exit 1: golden-build: STOP tart clone failed')
         self.assertEqual(w.value('build-failed'), 'exit 1')
         self.assertEqual(w.calls('golden-gate'), [])
+
+    def test_the_real_golden_builds_stop_line_is_named(self):
+        """golden-build prints more after its STOP line (the name of its log): the held STOP names the STOP line"""
+        w = Win(self, real_build=True)
+        w.sb.stub('sw_vers', 'print -r -- 1.0')                  # it stops before it starts a VM
+        self.back(w, 'build: golden-build exit 1: golden-build: STOP the base image is macOS %s; this Mac runs macOS 1: '
+                     'update macOS first' % gb.MAJOR)
+        self.assertRegex(w.output('build.out')[-1], '^golden-build: this output is also in ')
+
+    def test_the_real_golden_gates_stop_line_is_named(self):
+        """golden-gate prints more after its STOP line (the clone it deleted): the held STOP names the STOP line"""
+        w = Win(self)
+        w.real_gate_whose_clone_fails()
+        self.back(w, 'gate: golden-gate stop (exit 2): golden-gate: STOP tart clone liveapp-mac-golden-%s s1-gate-'
+                  % today())
+        self.assertRegex(w.output('gate.out')[-1], '^golden-gate: deleted the gate clone s1-gate-')
+        self.assertNotIn('deleted the gate clone', w.family()['stops'][0]['detail']['text'])
+
+    def test_control_a_build_that_says_no_stop_line_its_last_line_is_named(self):
+        w = Win(self)
+        w.hook('build-hook', "print -rl -- 'golden-build: 10:00:01 a line' 'the last line'; exit 9\n")
+        self.back(w, 'build: golden-build exit 9: the last line')
 
     def test_a_stop_text_with_a_control_character_is_journaled_with_it_replaced(self):
         w = Win(self)
@@ -1490,6 +1531,23 @@ class TestHandChangeAfterTheInstall(unittest.TestCase):
         self.assertFalse(os.path.exists(w.u.window))
 
 
+class TestStartStub(unittest.TestCase):
+    """The runner-start stub refuses a config whose name does not end in .toml with the real runner-start's own line
+    (test_runner_start.py holds that line to it), which the real validate-class calls NON-API."""
+
+    def test_a_bad_name_is_refused_and_is_non_api(self):
+        w = Win(self)
+        for name, ok in (('config.toml.target', False), ('config.target.toml', True)):
+            with self.subTest(name):
+                config = w.sb.write(w.sb.path('names', name), w.pre.decode())
+                res = w.sb.run([os.path.join(w.tools, 'runner-start'), 'validate', config])
+                self.assertEqual((res.returncode, res.stdout + res.stderr),
+                                 (0, PASS_TEXT) if ok else (1, bad_name(config) + '\n'))
+                out = w.sb.write(w.sb.path('names', 'out'), res.stdout + res.stderr)
+                cls = w.sb.run(['/bin/zsh', '-f', os.path.join(w.tools, 'validate-class'), str(res.returncode), out])
+                self.assertEqual(cls.stdout, 'PASS\n' if ok else 'NON-API\n', cls.stderr)
+
+
 class TestToolTextInTheJournal(unittest.TestCase):
     """Every journal value made from a tool's text (pre-close-failure, build-failed, stop) is one line of at most 900
     bytes, each control character a `?` (runner-journal refuses a control character or more than 1000 bytes): a long or
@@ -1609,6 +1667,10 @@ class TestFutureMtime(unittest.TestCase):
         self.assertTrue(os.path.exists(w.r.flag))
         self.assertEqual([e[2] for e in w.enables()], [sha(w.pre)])
         self.assertEqual(w.r.log_bytes(w.value('found')), found)
+        # each copy of the config that the window keeps has a name runscaler reads: a person can validate it as it is
+        wdir = os.path.dirname(w.value('found'))
+        self.assertEqual(sorted(n for n in os.listdir(wdir) if n.startswith('config.')),
+                         ['config.backup.toml', 'config.found.toml', 'config.hand.toml', 'config.target.toml'])
         self.assertEqual(sorted(s['stop'] for s in w.family()['stops']), ['HAND CHANGE', 'check failed'])
         self.assertFalse(os.path.exists(w.u.window))
         self.assertNotIn('another run holds', w.r.cmd('pass').stdout)
