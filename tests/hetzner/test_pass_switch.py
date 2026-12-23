@@ -24,7 +24,7 @@ build record of digest D, is no longer a "would switch" line but the switch wind
   OFF time or a set this host does not have left excuses nothing; a copy the pass cannot write starts no `up`. The
   ages grown by real passes: test_recurring_passes.py (24 h of passes) and test_age_reset.py (the reset).
 Every cell runs the real scripts (support.Pool, a throwaway container, the fake clock) and the updater as RS_USER.
-(Named for its CI part, test_[o-q][!n]*.py: .github/workflows/release-check.yml.)
+(Named for its CI part, test_pa*.py: .github/workflows/release-check.yml.)
 """
 import json
 import os
@@ -338,6 +338,18 @@ class FourSets(unittest.TestCase):
         self.assertEqual(g.fam()['rejected'], [V])
         self.assertEqual([s['stop'] for s in g.held()], ['ROLLED BACK'])
 
+    def test_the_failures_of_an_extra_set_alone_are_not_judged(self):
+        """R1 judges the main and the small set: the same three failures, on the extra set, roll nothing back."""
+        g = G4(self)
+        g.switched()
+        g.observed(lambda t: (failed(t) + failed(t + 10) + failed(t + 20) + scaling(t + 160)
+                              + scaling(t + 161)).replace(MAIN, EXTRA))
+        r = g.go()
+        self.assertNotIn("R1's rollback is due", r.stdout)
+        with open(os.path.join(Pool.STATE, 'pass', 'facts.json')) as f:
+            self.assertEqual(json.load(f)['families'][FAM]['sets'], [MAIN, SMALL])
+        self.assertEqual((g.p.config(), g.restarts(), g.held()), (g.after, (1, 1, 0), []))
+
     def test_a_person_s_back_puts_all_four_sets_back(self):
         """The pass's own switch, then `runner-updater back hz-docker`: exit 0, the file before the switch."""
         g = G4(self)
@@ -375,6 +387,101 @@ class FourSets(unittest.TestCase):
         r = g.go()
         self.assertIn(NOT + 'release v%s is not newer than its runner %s' % (V, V), r.stdout)
         self.assertEqual(g.restarts(), (1, 1, 0))
+
+    def test_a_stop_an_earlier_release_held_does_not_keep_the_pool_on_the_new_image(self):
+        """The state an updater of an earlier release left: the candidate's four lines, and the STOP its two-set reading
+        held. The next `back` rolls back, and its window drops HAND CHANGE."""
+        g = G4(self)
+        g.switched()
+        with open(STATE) as f:
+            st = json.load(f)
+        self.assertEqual(st['families'][FAM]['candidate']['lines'], dict.fromkeys(ALL, ref(NEW)))
+        self.assertEqual(st['families'][FAM]['previous'], dict.fromkeys(ALL, ref(OLD)))
+        st['families'][FAM]['stops'] = [stop('HAND CHANGE', V)]
+        g.p.write(STATE, json.dumps(st) + '\n', 0o600)
+        n = len(g.p.closed())
+        r = g.p.updater('back', FAM)
+        g.rolled_back(r, 'back', n)
+        self.assertEqual(g.held(), [])
+
+    def test_a_state_of_two_sets_on_a_pool_of_four_stops_and_says_the_next_step(self):
+        """Sets added after the switch: the state's candidate has two lines, config.toml four. `back` would drop the
+        added sets unseen: STOP HAND CHANGE names both lists of sets and the next step, and nothing changes. With the
+        candidate's own two-set config back in place, and a restart on it, the same `back` rolls back."""
+        g = G4(self)
+        g.switched()
+        with open(STATE) as f:
+            st = json.load(f)
+        for m in (st['families'][FAM]['candidate']['lines'], st['families'][FAM]['previous']):
+            for name in (EXTRA, DOCKER):
+                del m[name]
+        g.p.write(STATE, json.dumps(st) + '\n', 0o600)
+        def two(text):
+            head, *blocks = text.split('[[scaleset]]\n')
+            return '[[scaleset]]\n'.join([head] + [b for b in blocks if lines_of(b).keys() <= {MAIN, SMALL}])
+        before = two(g.before)
+        self.assertEqual(lines_of(before), {MAIN: ref(OLD), SMALL: ref(OLD)})
+        g.p.write(g.p.rpath('config.toml.prev'), before, 0o600)
+        n = len(g.p.closed())
+        r = g.p.updater('back', FAM)
+        self.assertEqual(r.returncode, 1, r.stdout[-3000:] + r.stderr)
+        self.assertIn("runner-updater: back hz-docker: STOP HAND CHANGE: the pool's sets changed after the switch: "
+                      'config.toml has %s, and its candidate was switched with %s: '
+                      % (' '.join(sorted(ALL)), ' '.join(sorted((MAIN, SMALL)))), r.stdout)
+        self.assertIn("put the candidate's config back (with its sets and its image), restart runscaler on it, and then "
+                      'run back again', r.stdout)
+        self.assertEqual((g.p.config(), len(g.p.closed()), g.restarts()), (g.after, n, (1, 1, 0)))
+        r = g.p.updater('rebuild', FAM)
+        self.assertEqual(r.returncode, 1, r.stdout[-3000:] + r.stderr)
+        self.assertIn("runner-updater: REFUSE rebuild hz-docker: the pool's sets changed after the switch: ", r.stdout)
+        self.assertEqual((g.p.config(), len(g.p.closed()), g.restarts()), (g.after, n, (1, 1, 0)))
+        g.p.write(g.p.rpath('config.toml'), two(g.after), 0o600)
+        g.p.curl['healthz'] = IDLE
+        g.p.set_unit(start=max(int(os.stat(g.p.rpath('config.toml')).st_mtime), g.p.clock()) + 1, pid=200)
+        r = g.p.updater('back', FAM)
+        self.assertEqual(r.returncode, 0, r.stdout[-3000:] + r.stderr)
+        self.assertEqual(g.p.config(), before)
+
+    def test_an_extra_set_on_another_image_is_no_baseline_and_keeps_no_idle(self):
+        """The two judged sets name one image, the extra set another (a hand edit, restarted): the pool does not run one
+        release. With the judged sets on OLD, DUE says NO BASELINE and names each set's image; with them on NEW, a held
+        NO IDLE of V stays. No window in either."""
+        for judged, other in ((OLD, NEW), (NEW, OLD)):
+            with self.subTest(judged=judged[7:9]):
+                g = G4(self)
+                head, tail = g.before.replace(ref(OLD), ref(judged)).split('name = "%s"\n' % EXTRA)
+                g.p.write(g.p.rpath('config.toml'), head + 'name = "%s"\n' % EXTRA
+                          + tail.replace(ref(judged), ref(other), 1), 0o600)
+                self.assertEqual(g.lines(), dict(dict.fromkeys(ALL, ref(judged)), **{EXTRA: ref(other)}))
+                g.p.set_unit(start=max(int(os.stat(g.p.rpath('config.toml')).st_mtime), g.p.clock()) + 1, pid=200)
+                g.p.clock(plus=600)
+                if judged == NEW:
+                    with open(STATE) as f:
+                        st = json.load(f)
+                    st['families'].setdefault(FAM, {})['stops'] = [stop('NO IDLE', V)]
+                    g.p.write(STATE, json.dumps(st) + '\n', 0o600)
+                r = g.go()
+                if judged == OLD:
+                    self.assertIn(NOT + 'STOP NO BASELINE: its sets (%s) do not name one image in config.toml (%s); '
+                                  % (', '.join((MAIN, SMALL, DOCKER, EXTRA)),
+                                     ', '.join((ref(OLD), ref(OLD), ref(OLD), ref(NEW)))), r.stdout)
+                else:
+                    self.assertEqual([s['stop'] for s in g.held()], ['NO IDLE'], r.stdout[-3000:])
+                self.assertEqual((g.ups(), g.restarts()), ([], (0, 0, 0)))
+
+    def test_retry_reads_the_one_image_of_four_sets(self):
+        """retry of a rolled back V that RUN_USER has no build record of: it names the build V waits for, so it read the
+        pool's version from the four lines."""
+        g = G4(self, built=False)
+        g.go()
+        with open(STATE) as f:
+            st = json.load(f)
+        st['families'][FAM] = dict(st['families'].get(FAM, {}), rejected=[V],
+                                   stops=[stop('ROLLED BACK', V, set=MAIN, failures=[], connect_only=False, reason='planted')])
+        g.p.write(STATE, json.dumps(st) + '\n', 0o600)
+        r = g.p.updater('retry', FAM)
+        self.assertEqual(r.returncode, 0, r.stdout[-3000:] + r.stderr)
+        self.assertIn("retry starts nothing, and DUE's next pass switches it once that record is there", r.stdout)
 
     def test_back_after_an_accept_puts_all_four_sets_back(self):
         """Within the 7 days, `runner-updater back hz-docker` does what the accept's line says it does."""
