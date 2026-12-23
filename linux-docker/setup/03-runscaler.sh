@@ -366,7 +366,7 @@ fi
 if [ -n "$DIGEST" ]; then
   IMAGE=localhost:${REGISTRY_PORT}/${IMAGE_NAME}@$DIGEST; from="the argument"
 elif [ -e "$R/config.toml" ] || [ -L "$R/config.toml" ]; then
-  IMAGE=$(image_of "$R/config.toml") || die "config.toml does not name ONE runner image for both sets, so there is no image it runs now to render: read $R/config.toml, or name the image (DIGEST); nothing changed"
+  IMAGE=$(image_of "$R/config.toml") || die "config.toml does not name ONE runner image for every set, so there is no image it runs now to render: read $R/config.toml, or name the image (DIGEST); nothing changed"
   from="the image config.toml runs now"
 elif [ "$MODE" = stage ]; then
   die "there is no config.toml: the runscaler step changes the runscaler of a host that runs one; a fresh host gets runscaler v$PINNED from 03 real (Install step 9); nothing changed"
