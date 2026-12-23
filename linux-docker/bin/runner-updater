@@ -1604,11 +1604,12 @@ RB_WINDOW=       # a rollback window began in this run (one window per pass: DUE
 RB_RESULT=       # the rollback's end: rolled (rolled back), pending (`end`, no STOP), stop (a STOP), open, none
 
 # THE SWITCHED SETS (JUDGED_SETS, above, is the other meaning). FILE -> "SET=IMAGE SET=IMAGE ...", every set of it, by
-# name, the lines config_read reads; 1 when it cannot
+# name, as config_read reads them ("none": a set with no runner-image line, as DUE reads it); 1 when it cannot
 switched_lines() {
   local cr
   cr=$(config_read "$1" 2> /dev/null) || return 1
-  printf '%s\n' "${cr#*$'\n'}" | jq -r "$STATE_LINES"' .lines | flines' 2> /dev/null
+  printf '%s\n' "${cr#*$'\n'}" | jq -r "$STATE_LINES"' .lines as $l
+    | .sets | map({(.): ($l[.] // "none")}) | add | flines' 2> /dev/null
 }
 # LINES (switched_lines' form) -> 0 + ONE_IMAGE, the one image every one of them names; 1 when they name none or two
 ONE_IMAGE=
@@ -1621,6 +1622,14 @@ one_image() {
     [ "${l#*=}" = "$ONE_IMAGE" ] || { ONE_IMAGE=; return 1; }
   done
   [ -n "$ONE_IMAGE" ] && [ "$ONE_IMAGE" != none ]
+}
+# LINES, for which one_image said 1 -> REPLY: each set with its image, and the step that ends it. No window can: each one
+# starts from the ONE image that config.toml names (pool-image.sh's image_of)
+two_images() {
+  local ls names images
+  read -ra ls <<< "$1"
+  printf -v names '%s, ' "${ls[@]%%=*}"; printf -v images '%s, ' "${ls[@]#*=}"
+  REPLY="its sets (${names%, }) do not name one image in config.toml (${images%, }): put the image the pool must run on the runner-image line of every set of $CFG, then restart runscaler when no job runs (systemctl --user restart runscaler)"
 }
 # CLINES (the open candidate's lines) LINES (config.toml's) -> 0 + REPLY when they are not of the same sets (sets added
 # or removed since the switch; a state written on two sets, on a pool of more)
@@ -1640,14 +1649,15 @@ rb_hold() {
   say "$RB_SAY: STOP $1: $3"
 }
 # THE ROLLBACK'S PRECONDITIONS ON THE FILES (the r3 FOLD; the Studio's ru_rb_window), each of ONE copy:
-# CLINES (the candidate's lines) -> 0 when config.toml's family lines are those; 1 + REPLY, the HAND CHANGE text (a
-# pending hand edit, a person's hand switch, config.toml.prev put back: a rollback would replace that file unseen)
+# CLINES (the candidate's lines) V (its version) -> 0 when config.toml's family lines are those; 1 + REPLY, the HAND
+# CHANGE text (a pending hand edit, a person's hand switch, config.toml.prev put back: a rollback would replace that
+# file unseen)
 rb_lines() {
   local cl next="the next pass tries again"
   [ "$RB_SAY" = pass ] || next="then run back again"
   cl=$(switched_lines "$CFG") || cl=
   if sets_changed "$1" "$cl"; then
-    REPLY="$REPLY: a rollback would undo that change unseen, so no rollback window starts; put the candidate's config back (with its sets and its image), restart runscaler on it, and $next"
+    REPLY="$REPLY: a rollback would undo that change unseen, so no rollback window starts; put the candidate's config back (with its sets and its image), restart runscaler on it, and $next; to keep runner $2 instead: after that restart, $(build_line "$2"), then \`runner-updater rebuild $FAMILY $2\`"
     return 1
   fi
   [ -n "$cl" ] || cl="no readable family lines"
@@ -1696,7 +1706,7 @@ rb_decide() {
     RB_NO=unread RB_WHY="rollback pending: runscaler's unit cannot be read (systemctl --user show runscaler): no rollback window; the next pass tries again"
   elif [ "$UNIT_FILE" != enabled ]; then
     RB_NO=disabled RB_NOCOUNT=1 RB_WHY="rollback pending: CI disabled by a person (runscaler's unit is $UNIT_FILE): no rollback window; R1's verdict stays, and its 2 h start when a person enables the unit again (systemctl --user enable --now runscaler)"
-  elif ! rb_lines "${RB_CAND#* }"; then
+  elif ! rb_lines "${RB_CAND#* }" "${RB_CAND%% *}"; then
     RB_NO=lines RB_NOCOUNT=1 RB_WHY=$REPLY
   elif [ "$UNIT_ACTIVE" = active ]; then
     m=$(stat -c %Y -- "$CFG" 2> /dev/null)
@@ -1981,12 +1991,10 @@ latest() {
 # recipe line), and retry, which promises a switch only on 0, promises none on 2 (its rule as it was)
 DB_CUR= DB_RECORD= DB_OLDREC=
 due_base() {
-  local rec=$2 dg ls names images
+  local rec=$2 dg
   DB_CUR= DB_RECORD= DB_OLDREC=
   if ! one_image "$1"; then
-    read -ra ls <<< "$1"
-    printf -v names '%s, ' "${ls[@]%%=*}"; printf -v images '%s, ' "${ls[@]#*=}"
-    REPLY="STOP NO BASELINE: its sets (${names%, }) do not name one image in config.toml (${images%, }); $(baseline_next)"
+    two_images "$1"; REPLY="STOP NO BASELINE: $REPLY"
     return 1
   fi
   dg=${ONE_IMAGE##*@}
@@ -2053,7 +2061,7 @@ due_steps() {
   # recipe (2) holds nothing (W2 M-1): due_recipe's line after DUE's own
   # (the judged sets first, then the config's others: the order of its line)
   l=$(jq -r --arg judged "$JUDGED_SETS" '.config.lines as $l | ($judged | split(" ")) as $j | $j + ((.sets // []) - $j)
-        | map("\(.)=\($l[.] // "none")") | join(" ")' "$d/facts.json" 2> /dev/null) || l=
+        | map("\(.)=\($l[.] // "none")") | join(" ")' "$d/facts.json" 2> /dev/null) || l="${MAIN_SET}=none ${SMALL_SET}=none"
   due_base "$l" "$rec"
   case $? in 0) ;; 2) DUE_REC=$rec ;; *) dnot "$REPLY"; return 0 ;; esac
   cur=$DB_CUR
@@ -2339,7 +2347,7 @@ do_back() {
       || back_refuse "back $FAMILY: config.toml names $(printf '%s\n' "$pl" | tr ' ' '\n' | sed 's/^[^=]*=//' | sort -u | paste -sd ' ' -) already, its previous image: nothing to go back to"
   fi
   # THE ROLLBACK'S PRECONDITIONS ON THE FILES, as the pass's (the Studio's ru_rb_hand for back too)
-  if [ -n "$cl" ] && ! rb_lines "$cl"; then rb_hold "HAND CHANGE" "$cv" "$REPLY"; back_outage; exit 1; fi
+  if [ -n "$cl" ] && ! rb_lines "$cl" "$cv"; then rb_hold "HAND CHANGE" "$cv" "$REPLY"; back_outage; exit 1; fi
   rb_prev "$cv" || { back_outage; exit 1; }
   # the version it leaves: the candidate's; with none, RUN_USER's ONE build record of the image config.toml names
   v=$cv
@@ -2519,6 +2527,9 @@ cmd_target() {
       return 1
     fi
     CT_V=$cv CT_KP=1 CT_HOW="the open candidate's version (config.toml.prev, its \`back\` config, is kept: --keep-prev)"
+  elif [ -n "$fl" ] && ! one_image "$fl"; then
+    two_images "$fl"; REPLY="STOP NO BASELINE: $REPLY"
+    return 1
   elif [ -n "$dg" ] && rr_record_of "$BUILDS" "$dg"; then
     if [ -n "$varg" ] && [ "$varg" != "$RR_REC_VERSION" ]; then
       REPLY="$cmd switches the version config.toml names, runner $RR_REC_VERSION (RUN_USER's build record of its image: \`runner-updater $cmd $FAMILY $RR_REC_VERSION\`), never runner $varg: a newer release is the pass's to switch (DUE)"

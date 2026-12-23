@@ -240,6 +240,24 @@ def lines_of(text):
     return out
 
 
+def other_image(text, name, image):
+    """TEXT with the runner-image line of the set NAME alone on IMAGE (None: with no such line)."""
+    head, tail = text.split('name = "%s"\n' % name)
+    line = 'runner-image = "%s"\n' % lines_of(text)[name]
+    return head + 'name = "%s"\n' % name + tail.replace(line, image and line.replace(lines_of(text)[name], image) or '', 1)
+
+
+def only(text, names):
+    """TEXT with the [[scaleset]] blocks of NAMES alone."""
+    head, *blocks = text.split('[[scaleset]]\n')
+    return '[[scaleset]]\n'.join([head] + [b for b in blocks if lines_of(b).keys() <= set(names)])
+
+
+def counted(t):
+    """Three counted start failures of the main set, settled: R1's rollback."""
+    return failed(t) + failed(t + 10) + failed(t + 20) + scaling(t + 160) + scaling(t + 161)
+
+
 class G4(G):
     """G's rig on a pool of four sets."""
     SETS = 4
@@ -257,6 +275,20 @@ class G4(G):
 
     def restarts(self):
         return tuple(len(self.calls(v)) for v in ('stop', 'start', 'restart'))
+
+    def state(self, change):
+        """CHANGE(the family's member of the state), written back."""
+        with open(STATE) as f:
+            st = json.load(f)
+        change(st['families'].setdefault(FAM, {}))
+        self.p.write(STATE, json.dumps(st) + '\n', 0o600)
+
+    def by_hand(self, text, restart=True):
+        """A person writes config.toml, and restarts runscaler on it."""
+        self.p.write(self.p.rpath('config.toml'), text, 0o600)
+        if restart:
+            m = int(os.stat(self.p.rpath('config.toml')).st_mtime)
+            self.p.set_unit(start=max(m, self.p.clock()) + 1, pid=200)
 
     def switched(self):
         """The pass's own switch to V: the start of the rollback and accept cells."""
@@ -305,9 +337,8 @@ class FourSets(unittest.TestCase):
         self.assertIsNone(g.p.window())
         f = g.fam()
         self.assertEqual(f['candidate']['version'], V)
-        for member, image in ((f['candidate']['lines'], NEW), (f['previous'], OLD)):
-            self.assertLessEqual({MAIN, SMALL}, set(member))
-            self.assertEqual(set(member.values()), {ref(image)})
+        self.assertEqual(f['candidate']['lines'], dict.fromkeys(ALL, ref(NEW)))
+        self.assertEqual(f['previous'], dict.fromkeys(ALL, ref(OLD)))
         self.assertEqual(g.held(), [])
 
     def test_a_busy_extra_or_docker_set_makes_the_pass_wait(self):
@@ -330,7 +361,7 @@ class FourSets(unittest.TestCase):
         puts back the file before the switch and rejects V."""
         g = G4(self)
         g.switched()
-        g.observed(lambda t: failed(t) + failed(t + 10) + failed(t + 20) + scaling(t + 160) + scaling(t + 161))
+        g.observed(counted)
         n = len(g.p.closed())
         r = g.go()
         self.assertIn("runner-updater: pass: R1's rollback is due for hz-docker (runner %s)" % V, r.stdout)
@@ -342,8 +373,7 @@ class FourSets(unittest.TestCase):
         """R1 judges the main and the small set: the same three failures, on the extra set, roll nothing back."""
         g = G4(self)
         g.switched()
-        g.observed(lambda t: (failed(t) + failed(t + 10) + failed(t + 20) + scaling(t + 160)
-                              + scaling(t + 161)).replace(MAIN, EXTRA))
+        g.observed(lambda t: counted(t).replace(MAIN, EXTRA))
         r = g.go()
         self.assertNotIn("R1's rollback is due", r.stdout)
         with open(os.path.join(Pool.STATE, 'pass', 'facts.json')) as f:
@@ -377,9 +407,7 @@ class FourSets(unittest.TestCase):
         f = g.fam()
         self.assertIsNone(f['candidate'])
         self.assertEqual(f['back_until'], now + 7 * DAY)
-        previous = f['previous'] or {}
-        self.assertLessEqual({MAIN, SMALL}, set(previous))
-        self.assertEqual(set(previous.values()), {ref(OLD)})
+        self.assertEqual(f['previous'], dict.fromkeys(ALL, ref(OLD)))
         self.assertEqual(g.held(), [])
         self.assertIn('restores %s until ' % ref(OLD), r.stdout)
         self.assertEqual(g.p.config(), g.after)
@@ -389,84 +417,165 @@ class FourSets(unittest.TestCase):
         self.assertEqual(g.restarts(), (1, 1, 0))
 
     def test_a_stop_an_earlier_release_held_does_not_keep_the_pool_on_the_new_image(self):
-        """The state an updater of an earlier release left: the candidate's four lines, and the STOP its two-set reading
-        held. The next `back` rolls back, and its window drops HAND CHANGE."""
-        g = G4(self)
-        g.switched()
-        with open(STATE) as f:
-            st = json.load(f)
-        self.assertEqual(st['families'][FAM]['candidate']['lines'], dict.fromkeys(ALL, ref(NEW)))
-        self.assertEqual(st['families'][FAM]['previous'], dict.fromkeys(ALL, ref(OLD)))
-        st['families'][FAM]['stops'] = [stop('HAND CHANGE', V)]
-        g.p.write(STATE, json.dumps(st) + '\n', 0o600)
-        n = len(g.p.closed())
-        r = g.p.updater('back', FAM)
-        g.rolled_back(r, 'back', n)
-        self.assertEqual(g.held(), [])
-
-    def test_a_state_of_two_sets_on_a_pool_of_four_stops_and_says_the_next_step(self):
-        """Sets added after the switch: the state's candidate has two lines, config.toml four. `back` would drop the
-        added sets unseen: STOP HAND CHANGE names both lists of sets and the next step, and nothing changes. With the
-        candidate's own two-set config back in place, and a restart on it, the same `back` rolls back."""
-        g = G4(self)
-        g.switched()
-        with open(STATE) as f:
-            st = json.load(f)
-        for m in (st['families'][FAM]['candidate']['lines'], st['families'][FAM]['previous']):
-            for name in (EXTRA, DOCKER):
-                del m[name]
-        g.p.write(STATE, json.dumps(st) + '\n', 0o600)
-        def two(text):
-            head, *blocks = text.split('[[scaleset]]\n')
-            return '[[scaleset]]\n'.join([head] + [b for b in blocks if lines_of(b).keys() <= {MAIN, SMALL}])
-        before = two(g.before)
-        self.assertEqual(lines_of(before), {MAIN: ref(OLD), SMALL: ref(OLD)})
-        g.p.write(g.p.rpath('config.toml.prev'), before, 0o600)
-        n = len(g.p.closed())
-        r = g.p.updater('back', FAM)
-        self.assertEqual(r.returncode, 1, r.stdout[-3000:] + r.stderr)
-        self.assertIn("runner-updater: back hz-docker: STOP HAND CHANGE: the pool's sets changed after the switch: "
-                      'config.toml has %s, and its candidate was switched with %s: '
-                      % (' '.join(sorted(ALL)), ' '.join(sorted((MAIN, SMALL)))), r.stdout)
-        self.assertIn("put the candidate's config back (with its sets and its image), restart runscaler on it, and then "
-                      'run back again', r.stdout)
-        self.assertEqual((g.p.config(), len(g.p.closed()), g.restarts()), (g.after, n, (1, 1, 0)))
-        r = g.p.updater('rebuild', FAM)
-        self.assertEqual(r.returncode, 1, r.stdout[-3000:] + r.stderr)
-        self.assertIn("runner-updater: REFUSE rebuild hz-docker: the pool's sets changed after the switch: ", r.stdout)
-        self.assertEqual((g.p.config(), len(g.p.closed()), g.restarts()), (g.after, n, (1, 1, 0)))
-        g.p.write(g.p.rpath('config.toml'), two(g.after), 0o600)
-        g.p.curl['healthz'] = IDLE
-        g.p.set_unit(start=max(int(os.stat(g.p.rpath('config.toml')).st_mtime), g.p.clock()) + 1, pid=200)
-        r = g.p.updater('back', FAM)
-        self.assertEqual(r.returncode, 0, r.stdout[-3000:] + r.stderr)
-        self.assertEqual(g.p.config(), before)
-
-    def test_an_extra_set_on_another_image_is_no_baseline_and_keeps_no_idle(self):
-        """The two judged sets name one image, the extra set another (a hand edit, restarted): the pool does not run one
-        release. With the judged sets on OLD, DUE says NO BASELINE and names each set's image; with them on NEW, a held
-        NO IDLE of V stays. No window in either."""
-        for judged, other in ((OLD, NEW), (NEW, OLD)):
-            with self.subTest(judged=judged[7:9]):
-                g = G4(self)
-                head, tail = g.before.replace(ref(OLD), ref(judged)).split('name = "%s"\n' % EXTRA)
-                g.p.write(g.p.rpath('config.toml'), head + 'name = "%s"\n' % EXTRA
-                          + tail.replace(ref(judged), ref(other), 1), 0o600)
-                self.assertEqual(g.lines(), dict(dict.fromkeys(ALL, ref(judged)), **{EXTRA: ref(other)}))
-                g.p.set_unit(start=max(int(os.stat(g.p.rpath('config.toml')).st_mtime), g.p.clock()) + 1, pid=200)
-                g.p.clock(plus=600)
-                if judged == NEW:
-                    with open(STATE) as f:
-                        st = json.load(f)
-                    st['families'].setdefault(FAM, {})['stops'] = [stop('NO IDLE', V)]
-                    g.p.write(STATE, json.dumps(st) + '\n', 0o600)
-                r = g.go()
-                if judged == OLD:
-                    self.assertIn(NOT + 'STOP NO BASELINE: its sets (%s) do not name one image in config.toml (%s); '
-                                  % (', '.join((MAIN, SMALL, DOCKER, EXTRA)),
-                                     ', '.join((ref(OLD), ref(OLD), ref(OLD), ref(NEW)))), r.stdout)
+        """The states an updater of an earlier release left: every set's lines, and the STOP that its two-set reading
+        held (HAND CHANGE with the candidate open, ROLLBACK FAILED after an accept). `back`, and R1's own pass, roll all
+        four sets back, and the window drops that STOP."""
+        for held, who in (('HAND CHANGE', 'back'), ('HAND CHANGE', 'r1'), ('ROLLBACK FAILED', 'back')):
+            with self.subTest(held=held, who=who):
+                if held == 'HAND CHANGE':
+                    g = G4(self)
+                    g.switched()
+                    self.assertEqual(g.fam()['candidate']['lines'], dict.fromkeys(ALL, ref(NEW)))
                 else:
-                    self.assertEqual([s['stop'] for s in g.held()], ['NO IDLE'], r.stdout[-3000:])
+                    g, _, _ = self.accepted()
+                self.assertEqual(g.fam()['previous'], dict.fromkeys(ALL, ref(OLD)))
+                if who == 'r1':
+                    g.observed(counted)
+                g.state(lambda f: f.update(stops=[stop(held, V)]))
+                n = len(g.p.closed())
+                r = g.p.updater('back', FAM) if who == 'back' else g.go()
+                g.rolled_back(r, who, n)
+                self.assertEqual([s['stop'] for s in g.held()], [] if who == 'back' else ['ROLLED BACK'])
+
+    def test_a_hand_edit_of_one_other_set_holds_hand_change(self):
+        """After the switch, a person changes the image of the extra set alone, of the Docker set alone, or removes the
+        extra set, and restarts: `back` exits 1 and R1's pass exits 0, each holds HAND CHANGE, and neither starts a
+        window. The same edit of config.toml.prev alone: ROLLBACK FAILED, and no window."""
+        third = ref(digest(36))
+        for what in (EXTRA, DOCKER, 'removed', 'prev'):
+            for who in ('back', 'r1'):
+                with self.subTest(what=what, who=who):
+                    g = G4(self)
+                    g.switched()
+                    want = 'HAND CHANGE'
+                    if what == 'prev':
+                        want = 'ROLLBACK FAILED'
+                        g.p.write(g.p.rpath('config.toml.prev'), other_image(g.before, EXTRA, third), 0o600)
+                    elif what == 'removed':
+                        g.by_hand(only(g.after, set(ALL) - {EXTRA}))
+                    else:
+                        g.by_hand(other_image(g.after, what, third))
+                    if who == 'r1':
+                        g.p.clock(plus=600)
+                        g.observed(counted)       # the failures come after the edit's restart
+                        self.assertEqual(g.held(), [])
+                    text, n = g.p.config(), len(g.p.closed())
+                    r = g.p.updater('back', FAM) if who == 'back' else g.go()
+                    self.assertEqual(r.returncode, 1 if who == 'back' else 0, r.stdout[-3000:] + r.stderr)
+                    self.assertEqual([s['stop'] for s in g.held()], [want], r.stdout[-3000:])
+                    self.assertEqual((g.p.config(), len(g.p.closed()), g.restarts()), (text, n, (1, 1, 0)))
+                    self.assertIsNone(g.p.window())
+
+    def test_a_state_of_two_sets_on_a_pool_of_four_stops_and_says_the_next_steps(self):
+        """Sets added after the switch: the state's candidate has two lines, config.toml four. `back` would drop the
+        added sets unseen: STOP HAND CHANGE names both lists of sets and the next steps, and nothing changes. Each step
+        works, once the candidate's own two sets are back (host.conf's too) and runscaler restarted: `back` rolls back;
+        or RUN_USER's new build of V and `rebuild`, which keeps the candidate. Each drops the STOP."""
+        judged = {MAIN, SMALL}
+        for step in ('back', 'keep'):
+            with self.subTest(step):
+                g = G4(self)
+                g.switched()
+                g.state(lambda f: [f[m].update(lines={n: f[m]['lines'][n] for n in judged}) if m == 'candidate' else
+                                   f.update(previous={n: f[m][n] for n in judged}) for m in ('candidate', 'previous')])
+                # the two sets' own file, CONCURRENT as pool_env() gives it for them
+                many = 'concurrent = %d\n' % (NUMS['CONCURRENT'] + 2)
+                self.assertEqual(g.before.count(many), 1)
+                before, two = (only(t, judged).replace(many, 'concurrent = 4\n') for t in (g.before, g.after))
+                self.assertEqual(lines_of(before), dict.fromkeys(judged, ref(OLD)))
+                g.p.write(g.p.rpath('config.toml.prev'), before, 0o600)
+                n = len(g.p.closed())
+                r = g.p.updater('back', FAM)
+                self.assertEqual(r.returncode, 1, r.stdout[-3000:] + r.stderr)
+                held, = g.held()
+                self.assertEqual(held['stop'], 'HAND CHANGE')
+                self.assertTrue(held['detail']['text'].startswith(
+                    "the pool's sets changed after the switch: config.toml has %s, and its candidate was switched with %s: "
+                    % (' '.join(sorted(ALL)), ' '.join(sorted(judged)))), held)
+                self.assertIn("put the candidate's config back (with its sets and its image), restart runscaler on it, and "
+                              'then run back again; to keep runner %s instead: after that restart, as root: `ssh ' % V,
+                              held['detail']['text'])
+                self.assertIn("runner-updater build %s'`, then `runner-updater rebuild hz-docker %s`" % (V, V),
+                              held['detail']['text'])
+                r = g.p.updater('rebuild', FAM)
+                self.assertEqual(r.returncode, 1, r.stdout[-3000:] + r.stderr)
+                self.assertIn("runner-updater: REFUSE rebuild hz-docker: the pool's sets changed after the switch: ", r.stdout)
+                self.assertEqual((g.p.config(), len(g.p.closed()), g.restarts()), (g.after, n, (1, 1, 0)))
+                conf = g.p.read(g.p.path('host.conf'))
+                g.p.write(g.p.path('host.conf'), ''.join(l for l in conf.splitlines(True) if not l.startswith('EXTRA')), 0o644)
+                g.p.pool_env()
+                g.by_hand(two)
+                g.p.curl['healthz'] = IDLE
+                if step == 'back':
+                    r = g.p.updater('back', FAM)
+                else:
+                    new = digest(41)
+                    g.p.record(V, new)
+                    g.p.curl['served'] = g.p.curl['served'] + [new]
+                    r = g.p.updater('rebuild', FAM, V)
+                self.assertEqual(r.returncode, 0, r.stdout[-3000:] + r.stderr)
+                self.assertEqual(g.p.config(), before if step == 'back' else two.replace(ref(NEW), ref(new)))
+                self.assertEqual((g.held(), g.restarts()), ([], (2, 2, 0)))
+                self.assertEqual((g.fam()['candidate'] or {}).get('version'), None if step == 'back' else V)
+
+    def test_after_an_accept_back_stops_when_sets_were_added_and_when_there_is_nothing_to_go_back_to(self):
+        """Sets added after the accept (config.toml.prev and `previous` hold two): the window stops before its rename
+        (ROLLBACK FAILED: the kept config differs in more than the image). A pool that runs the previous image on all
+        four sets already: a REFUSE, and no window."""
+        for what in ('added', 'already'):
+            with self.subTest(what):
+                g, _, _ = self.accepted()
+                if what == 'added':
+                    g.p.write(g.p.rpath('config.toml.prev'), only(g.before, {MAIN, SMALL}), 0o600)
+                    g.state(lambda f: f.update(previous=dict.fromkeys((MAIN, SMALL), ref(OLD))))
+                else:
+                    g.by_hand(g.before)
+                text, n = g.p.config(), len(g.p.closed())
+                r = g.p.updater('back', FAM)
+                self.assertEqual(r.returncode, 1, r.stdout[-3000:] + r.stderr)
+                if what == 'added':
+                    self.assertEqual([s['stop'] for s in g.held()], ['ROLLBACK FAILED'])
+                    self.assertIn('(sets or numbers changed since the switch)', r.stdout)
+                else:
+                    self.assertIn('already, its previous image: nothing to go back to', r.stdout)
+                    self.assertEqual((len(g.p.closed()), g.held()), (n, []))
+                self.assertEqual((g.p.config(), g.restarts()), (text, (1, 1, 0)))
+
+    def test_an_extra_set_on_another_image_or_none_is_no_baseline(self):
+        """The judged sets on OLD, the extra set on another image or with no image line (a hand edit, restarted): DUE says
+        NO BASELINE, names each set's image and the step that ends it, and starts no window. That step done, the next
+        pass switches V."""
+        for other in (ref(NEW), None):
+            with self.subTest(other=other):
+                g = G4(self)
+                g.by_hand(other_image(g.before, EXTRA, other))
+                self.assertEqual(lines_of(g.p.config()).get(EXTRA), other)
+                g.p.clock(plus=600)
+                r = g.go()
+                self.assertIn(NOT + 'STOP NO BASELINE: its sets (%s) do not name one image in config.toml (%s): put the image '
+                              'the pool must run on the runner-image line of every set of %s, then restart runscaler'
+                              % (', '.join((MAIN, SMALL, DOCKER, EXTRA)),
+                                 ', '.join((ref(OLD), ref(OLD), ref(OLD), other or 'none')), g.p.rpath('config.toml')),
+                              r.stdout)
+                self.assertNotIn('runner-updater rebuild', r.stdout)
+                self.assertEqual((g.ups(), g.restarts()), ([], (0, 0, 0)))
+                g.by_hand(g.before)
+                g.p.clock(plus=600)
+                g.go()
+                self.assertEqual((len(g.ups()), g.lines()), (1, dict.fromkeys(ALL, ref(NEW))))
+
+    def test_no_idle_ends_when_all_four_sets_run_the_release_and_not_before(self):
+        """V went in by hand, and a restart after it. All four sets on NEW: the pass drops the held NO IDLE of V. The
+        extra set still on OLD, or with no image line: it stays."""
+        for extra, gone in ((ref(NEW), True), (ref(OLD), False), (None, False)):
+            with self.subTest(extra=extra):
+                g = G4(self)
+                g.by_hand(g.after if gone else other_image(g.after, EXTRA, extra))
+                g.state(lambda f: f.update(stops=[stop('NO IDLE', V)]))
+                g.p.clock(plus=600)
+                r = g.go()
+                self.assertEqual([s['stop'] for s in g.held()], [] if gone else ['NO IDLE'], r.stdout[-3000:])
+                self.assertEqual('STOP NO IDLE (runner %s) is gone: ' % V in r.stdout, gone)
                 self.assertEqual((g.ups(), g.restarts()), ([], (0, 0, 0)))
 
     def test_retry_reads_the_one_image_of_four_sets(self):

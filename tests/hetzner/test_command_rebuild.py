@@ -25,7 +25,7 @@ import os
 import unittest
 
 from tests.hetzner.support import Pool, digest, healthz, needs_container, ref, sha256_file
-from tests.hetzner.test_pass_switch import ALL, BIG, BUSY, DOCKER, IDLE, G, G4, healthz4
+from tests.hetzner.test_pass_switch import ALL, BIG, BUSY, DOCKER, EXTRA, IDLE, G, G4, healthz4, other_image
 from tests.hetzner.test_release_due import CUR, DAY, FAM, MAIN, NEW, NOT, OLD, SMALL, STATE, V, stop
 from tests.hetzner.test_unattended import keys, value
 
@@ -174,10 +174,40 @@ class FourSets(unittest.TestCase):
 
     def test_busy_extra_or_docker_set_makes_rebuild_say_not_now(self):
         """rebuild waits for idle on every set: exit 5, no window."""
-        g = opened(self, healthz4(**{DOCKER: {'busy': 1}}), C4)
-        r = g.cmd('rebuild', FAM, rc=5)
-        self.assertIn('runner-updater: rebuild hz-docker: not now: ', r.stdout)
-        g.none(r)
+        for busy in (EXTRA, DOCKER):
+            with self.subTest(busy=busy):
+                g = opened(self, healthz4(**{busy: {'busy': 1}}), C4)
+                r = g.cmd('rebuild', FAM, rc=5)
+                self.assertIn('runner-updater: rebuild hz-docker: not now: ', r.stdout)
+                g.none(r)
+
+    def test_with_no_candidate_the_version_is_the_one_all_four_sets_run(self):
+        """No candidate; the image the pool runs has a record of CUR under another recipe, and RUN_USER built CUR for this
+        one (D3): `rebuild` with no VERSION puts D3 into all four sets, with one stop and one start. The control, the
+        extra set alone on another image: rebuild (with and with no VERSION) and switch-now refuse, name each image and
+        the step that ends it, and start no window."""
+        for one_image in (True, False):
+            with self.subTest(one_image=one_image):
+                g = C4(self)
+                g.p.record(CUR, OLD, name='%s-%s' % (CUR, 'e' * 64), recipe='e' * 64)
+                new_cur(g)
+                if one_image:
+                    g.mark()
+                    r = g.cmd('rebuild', FAM)
+                    self.assertEqual((value(g.one(r), 'version'), value(g.windows()[0], 'digest')), (CUR, D3))
+                    self.assertEqual(g.p.config(), g.before.replace(ref(OLD), ref(D3)))
+                    self.assertEqual(g.lines(), dict.fromkeys(ALL, ref(D3)))
+                    continue
+                g.by_hand(other_image(g.before, EXTRA, ref(NEW)))
+                text = g.p.config()
+                g.mark()
+                for args in (('rebuild', FAM), ('rebuild', FAM, CUR), ('switch-now', FAM)):
+                    r = g.cmd(*args, rc=1)
+                    self.assertIn('STOP NO BASELINE: its sets (%s) do not name one image in config.toml (' % ', '.join(sorted(ALL)),
+                                  r.stdout)
+                    self.assertIn('then restart runscaler when no job runs', r.stdout)
+                    g.none(r)
+                    self.assertEqual((g.p.config(), g.held()), (text, []))
 
 
 @needs_container
