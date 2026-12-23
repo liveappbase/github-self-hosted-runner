@@ -23,7 +23,7 @@
 #   window journal stays open: a failure the window cannot end itself; RECOVER ends it.
 #
 # THE ORDER. Before runner-disable (each failure: no journal, no runner-disable, NO drain):
-#   1. FAMILY LINES: the config is copied once (the window's BACKUP, WDIR/config.toml.backup); every set of the family
+#   1. FAMILY LINES: the config is copied once (the window's BACKUP, WDIR/config.backup.toml); every set of the family
 #      that the copy has must name ONE image, the old image, on a non-comment runner-image line; else STOP check failed.
 #      The old image must be on this host (tart list), and the builder's output must not be: an existing output that no
 #      open window journals as ours = no window (STOP check failed). The host pin must be absent or one line.
@@ -85,7 +85,7 @@
 # A HAND CHANGE UNDER THE RUNNER LOCK (14; PLAN :236-243 as amended, S3b-4a r1 F6; ru_w_hand_lock, both windows): the
 # config's sha under the lock is not the backup's: a person's file. No edit, STOP HAND CHANGE (`hand-change`). ONE RULE
 # for a file the updater did not write, wherever it is found (here, AFTER THE INSTALL, RECOVER): CI only after it
-# validates. A copy (WDIR/config.toml.hand) is validated under the ONE VALIDATE RULE (step `hand`): PASS (or API-ONLY
+# validates. A copy (WDIR/config.hand.toml) is validated under the ONE VALIDATE RULE (step `hand`): PASS (or API-ONLY
 # three times) = CI on that file (ru_w_enable on its sha), the window closes held; NON-API or UNKNOWN = no
 # runner-enable, CI stays down (FLAG absent), the journal stays open with its `hand-change` line (return 3), and the
 # STOP tells the person to check the file and run runner-enable by hand; RECOVER validates it again. A rollback that
@@ -96,7 +96,7 @@
 # A FUTURE MTIME (the config's mtime more than MTIME_WAIT s ahead of the clock: clock skew, a hand `touch`): the window
 # cannot prove that runscaler read the file, and does not wait for it. The window's failure STOP (check failed; a
 # rollback's: ROLLBACK FAILED, S3b-4a r1 P3-4); the file as found is copied
-# to WDIR/config.toml.found (`found`), the backup goes back (`restore`) and CI is enabled on it. A second one in the
+# to WDIR/config.found.toml (`found`), the backup goes back (`restore`) and CI is enabled on it. A second one in the
 # same window: the journal stays open (return 3).
 # THE OWN RESTART (PLAN D6; core/README.md, facts.restart): a window that read `from` (6), captured `stopped` (8), saw
 # its target run (`to`, 15) and had no pre-close failure records {from, to, stopped} in the state's `restart` member at
@@ -141,7 +141,8 @@
 #
 # THE ONE VALIDATE RULE (PLAN D5), ru_w_validate: up to 3 tries VALIDATE_GAP seconds apart, each classified by
 # bin/validate-class: PASS ends it; API-ONLY tries again, and after the third counts as PASS; NON-API or UNKNOWN is a
-# STOP class at once. Each try's whole output is WDIR/validate-STEP-N.out.
+# STOP class at once. Each try's whole output is WDIR/validate-STEP-N.out. The window's config copies are all named
+# WDIR/config.NAME.toml: runscaler takes the config's type from the extension, so runner-start refuses another ending.
 # A journal value made from a tool's text (`build-failed`, `pre-close-failure`, `stop`) goes through ru_w_clean: one
 # line, each control character a `?`, at most 900 bytes. runner-journal refuses a control character or more than 1000
 # bytes, and a refused line would end the window before the step it names. The state keeps a STOP's text whole.
@@ -831,7 +832,7 @@ ru_w_hand_after() {
 # runner-enable, CI stays down, and the journal stays open with its `hand-change` line (RECOVER validates it again).
 # -> ru_w_enable's return (0 the file runs, 1 POOL DOWN), or 3 (the journal stays open)
 ru_w_hand_lock() {
-  local t=$1 copy=$ru_w_dir/config.toml.hand rc
+  local t=$1 copy=$ru_w_dir/config.hand.toml rc
   ru_j hand-change $t || return 3
   if /bin/cp -p -- $CONFIG $copy 2>/dev/null && ru_w_sha $copy && [[ $REPLY == "$t" ]]; then
     ru_w_validate hand $copy
@@ -852,7 +853,7 @@ ru_w_hand_lock() {
 # S3b-4a r1 P3-4), the file as found kept in WDIR, the backup back, CI enabled on it (ru_w_enable's return). A second
 # one in the window: the journal stays open (3)
 ru_w_future() {
-  local kept=$ru_w_dir/config.toml.found
+  local kept=$ru_w_dir/config.found.toml
   if (( ru_w_futured )); then
     print -r -- "runner-updater: STOP the config's mtime $1 is ahead of the clock again, after the backup went back: the window journal stays open: RECOVER ends it"
     return 3
@@ -1136,7 +1137,7 @@ ru_window() {
   [[ -d $WINDOWS ]] || /bin/mkdir -m 700 -- $WINDOWS || { print -r -- "runner-updater: REFUSE cannot create $WINDOWS"; return 1 }
   ru_w_dir=$WINDOWS/$ru_w_id.d
   /bin/mkdir -m 700 -- $ru_w_dir || { print -r -- "runner-updater: REFUSE cannot create $ru_w_dir"; return 1 }
-  ru_w_backup=$ru_w_dir/config.toml.backup
+  ru_w_backup=$ru_w_dir/config.backup.toml
   ru_wsay "$cmd $fam: runner $ver; the window's files: $ru_w_dir"
 
   # 1. FAMILY LINES, on the backup: one copy of the config, read once (its mtime kept)
@@ -1275,10 +1276,10 @@ ru_window() {
   else ru_j enable-check fail || return 3; ru_w_back $REPLY; return $?; fi
 
   # 13. the target, as a temp copy, under the ONE VALIDATE RULE
-  ru_w_edit $ru_w_backup $ru_w_dir/config.toml.target $out $ru_w_fsets || { ru_w_back "the config edit: $REPLY"; return $? }
-  ru_w_sha $ru_w_dir/config.toml.target || { ru_w_back "cannot read $ru_w_dir/config.toml.target"; return $? }
+  ru_w_edit $ru_w_backup $ru_w_dir/config.target.toml $out $ru_w_fsets || { ru_w_back "the config edit: $REPLY"; return $? }
+  ru_w_sha $ru_w_dir/config.target.toml || { ru_w_back "cannot read $ru_w_dir/config.target.toml"; return $? }
   ru_w_tsha=$REPLY
-  ru_w_validate target $ru_w_dir/config.toml.target
+  ru_w_validate target $ru_w_dir/config.target.toml
   rc=$?
   (( rc == 3 )) && return 3
   (( rc == 0 )) || { ru_w_back $REPLY; return $? }
@@ -1299,7 +1300,7 @@ ru_window() {
     ru_w_hand_lock $t
     case $? in (0|1) ru_w_close 0; return $? ;; (*) return 3 ;; esac
   fi
-  ru_w_bytes $ru_w_dir/config.toml.target && ru_write $CONFIG $REPLY \
+  ru_w_bytes $ru_w_dir/config.target.toml && ru_write $CONFIG $REPLY \
     || { zsystem flock -u $ru_w_lfd; ru_w_back "cannot install the edited config: $REPLY"; return $? }
   ru_wsay "the config names $out for ${(j:, :)ru_w_fsets}"
   ru_w_validate post
@@ -1526,7 +1527,7 @@ ru_rc_quiet() {
 # The window's edit (a switch's): the backup goes back. Another file is a person's: left as found, and (AFTER THE
 # INSTALL) CI goes on it only when it validates first under the ONE VALIDATE RULE, as a copy
 ru_rc_config() {
-  local now copy=$ru_w_dir/config.toml.hand
+  local now copy=$ru_w_dir/config.hand.toml
   ru_w_csha; now=$REPLY
   [[ $now != unreadable ]] || { print -r -- "runner-updater: STOP RECOVER cannot read $CONFIG: CI stays as it is"; return 3 }
   local undo=0
@@ -1887,7 +1888,7 @@ ru_rb_back() {
 # API-ONLY three times counts); NON-API: the backup back and STOP ROLLBACK FAILED; UNKNOWN: the backup back, no STOP
 # (tried again). 0 (the config is then the target or the backup), 3 the journal stays open
 ru_rb_recover_target() {
-  local copy=$ru_w_dir/config.toml.recover
+  local copy=$ru_w_dir/config.recover.toml
   /bin/cp -p -- $CONFIG $copy && ru_w_sha $copy && [[ $REPLY == "$ru_w_tsha" ]] \
     || { print -r -- "runner-updater: STOP RECOVER cannot copy $CONFIG whole to $copy: CI stays as it is"; return 3 }
   ru_w_validate recover $copy && return 0
@@ -2070,7 +2071,7 @@ ru_rb_window() {
   [[ -d $WINDOWS ]] || /bin/mkdir -m 700 -- $WINDOWS || { print -r -- "runner-updater: REFUSE cannot create $WINDOWS"; return 1 }
   ru_w_dir=$WINDOWS/$ru_w_id.d
   /bin/mkdir -m 700 -- $ru_w_dir || { print -r -- "runner-updater: REFUSE cannot create $ru_w_dir"; return 1 }
-  ru_w_backup=$ru_w_dir/config.toml.backup
+  ru_w_backup=$ru_w_dir/config.backup.toml
   ru_wsay "rollback $fam ($cmd): to $ru_rb_prev; the window's files: $ru_w_dir"
 
   # FAMILY LINES on the backup: the image the family runs (the image the rollback leaves)
@@ -2105,13 +2106,13 @@ ru_rb_window() {
   ru_w_pin_read $fam && ru_w_pinbefore=${REPLY:#none}
   # runner-enable --check (CI must come back after the switch), then PRE-VALIDATE the TARGET as a temp copy
   if ! ru_w_check; then ru_w_stop "ROLLBACK FAILED" "pre-window: $REPLY"; ru_w_hold_stops; return 1; fi
-  ru_w_edit $ru_w_backup $ru_w_dir/config.toml.target $tgt $ru_w_fsets \
+  ru_w_edit $ru_w_backup $ru_w_dir/config.target.toml $tgt $ru_w_fsets \
     || { ru_w_stop "ROLLBACK FAILED" "pre-window: the config edit: $REPLY"; ru_w_hold_stops; return 1 }
-  ru_w_sha $ru_w_dir/config.toml.target || { print -r -- "runner-updater: REFUSE cannot read $ru_w_dir/config.toml.target"; return 1 }
+  ru_w_sha $ru_w_dir/config.target.toml || { print -r -- "runner-updater: REFUSE cannot read $ru_w_dir/config.target.toml"; return 1 }
   ru_w_tsha=$REPLY
   ru_w_target $tgt $ru_w_fsets
   ru_w_last_target=$REPLY
-  if ! ru_w_validate pre $ru_w_dir/config.toml.target; then
+  if ! ru_w_validate pre $ru_w_dir/config.target.toml; then
     if [[ ${ru_w_vals[-1]-} == *' NON-API' ]]; then
       ru_w_stop "ROLLBACK FAILED" "pre-window $REPLY: the target ($tgt) is not one runscaler takes; no runner-disable"
       ru_w_hold_stops
@@ -2186,7 +2187,7 @@ ru_rb_window() {
     ru_w_hand_lock $t
     case $? in (0|1) ru_rb_close 0; return $? ;; (*) return 3 ;; esac
   fi
-  ru_w_bytes $ru_w_dir/config.toml.target && ru_write $CONFIG $REPLY \
+  ru_w_bytes $ru_w_dir/config.target.toml && ru_write $CONFIG $REPLY \
     || { zsystem flock -u $ru_w_lfd; ru_rb_back ROLLBACK "cannot install the rollback's config: $REPLY"; return $? }
   ru_wsay "the config names $tgt for ${(j:, :)ru_w_fsets}"
   ru_w_validate post

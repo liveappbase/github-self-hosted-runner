@@ -31,7 +31,7 @@ import tarfile
 import threading
 import unittest
 
-from tests.studio.support import REPO, Sandbox
+from tests.studio.support import REPO, Sandbox, wrong_type
 
 SCRIPT = 'bin/validate-class'
 FIX = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fixtures', 'validate')
@@ -420,6 +420,24 @@ class TestLiveBinary(unittest.TestCase):
         self.assertNotEqual(rc, 0, text)
         self.assertEqual(lines, [], text)   # the control: a local config failure reaches no network
         self.assertEqual(cls, 'NON-API', text)
+
+    def test_real_binary_reads_only_a_config_named_toml(self):
+        """runscaler takes the config's type from its file name's extension: the same bytes under another name are not
+        read (support.wrong_type: what the stubs of runscaler and runner-start answer). The control: named .toml, they
+        are read, and the check of their empty scale set list answers. No network: neither gets to the API check."""
+        sb = Sandbox(self)
+        runner = self.binary(sb)
+        env = sb.env(dict.fromkeys(('HTTPS_PROXY', 'HTTP_PROXY', 'https_proxy', 'http_proxy'), 'http://127.0.0.1:9'))
+        text = 'log-level = "info"\nlog-file = "%s"\n' % sb.path('runner.log')
+        for name in ('config.toml.target', 'config.toml.new', 'config.target.toml'):
+            with self.subTest(name):
+                config = sb.write(sb.path('config', name), text, 0o600)
+                p = subprocess.run([runner, 'validate', '--config', config], stdin=subprocess.DEVNULL, env=env,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=sb.tmp, timeout=60, text=True)
+                self.assertEqual(p.returncode, 1, p.stdout)
+                ext = name.rsplit('.', 1)[1]
+                self.assertEqual(wrong_type(ext) in p.stdout.splitlines(), ext != 'toml', p.stdout)
+                self.assertEqual('Unsupported Config Type' in p.stdout, ext != 'toml', p.stdout)
 
 
 if __name__ == '__main__':

@@ -10,7 +10,7 @@ import pwd
 import subprocess
 import unittest
 
-from tests.studio.support import Sandbox
+from tests.studio.support import TOML_ONLY, Sandbox
 
 SCRIPT = 'bin/runner-start'
 BUILD = '27A123'
@@ -30,7 +30,7 @@ class Rig:
         shimdir = sb.mkdir('shimdir')
         self.cfgdir = sb.mkdir('config')
         self.config = os.path.join(self.cfgdir, 'config.toml')
-        sb.stub('runner', 'exit 0', folder=fake)
+        self.runner_says('exit 0')
         sb.stub('tart', '[[ $* == "list --source local -q" ]] && print -rl -- %s' % HAVE, folder=shimdir)
         sb.stub('sw_vers', '[[ $1 == -buildVersion ]] && print -r -- ' + BUILD, folder=fake)
         self.script = sb.copy_script(SCRIPT, [
@@ -48,6 +48,10 @@ class Rig:
         sb.write(os.path.join(self.cfgdir, 'wall-stamp'), 'macos %s\n' % BUILD)
         sb.write(os.path.join(self.cfgdir, 'token-a'), 'secret-a\n', 0o600)
         sb.write(self.config, config(HAVE))
+
+    def runner_says(self, body):
+        """the runscaler stub: BODY, for a config it can read (TOML_ONLY); run with no argument: BODY"""
+        self.sb.stub('runner', 'cfg=${@[-1]:-x.toml}\n' + TOML_ONLY + body, folder=self.sb.path('fake'))
 
     def temp_config(self, text):
         return self.sb.write(self.sb.path('tmpcfg', 'config.toml'), text)
@@ -107,6 +111,22 @@ class TestValidateConfig(unittest.TestCase):
                 self.assertTrue(res.stderr.startswith('runner-start: REFUSE '), res.stderr)
                 self.assertEqual(r.runner(), [])
 
+    def test_a_config_whose_name_does_not_end_in_toml_is_refused(self):
+        """runscaler takes the config's type from the extension: runner-start says so itself, before it runs runscaler.
+        The control: the same bytes under a name that ends in .toml reach runscaler and validate."""
+        for name, ok in (('config.toml.target', False), ('config.toml.new', False), ('config', False),
+                         ('config.target.toml', True)):
+            with self.subTest(name):
+                r = Rig(self)
+                copy = r.sb.path('tmpcfg', name)
+                os.rename(r.temp_config(config(HAVE)), copy)
+                res = r.run('validate', copy)
+                self.assertEqual(res.returncode, 0 if ok else 1, res.stdout + res.stderr)
+                self.assertEqual(r.runner(), [['validate', '--config', copy]] if ok else [])
+                self.assertEqual(res.stderr, '' if ok else
+                                 "runner-start: REFUSE CONFIG's name must end in .toml (runscaler takes the config type "
+                                 "from the extension): '%s'\n" % copy)
+
 
 class TestLogBound(unittest.TestCase):
     """The 10 MB bound on the LaunchAgent's two logs cuts only in `run` (runscaler's start): `validate` never cuts one,
@@ -146,7 +166,7 @@ class TestTimeZone(unittest.TestCase):
 
     def rig(self):
         r = Rig(self)
-        r.sb.stub('runner', 'print -r -- "TZ=${TZ-unset}"', folder=r.sb.path('fake'))
+        r.runner_says('print -r -- "TZ=${TZ-unset}"')
         return r
 
     def test_runscaler_runs_with_tz_utc(self):
@@ -173,7 +193,7 @@ class TestHome(unittest.TestCase):
 
     def rig(self):
         r = Rig(self)
-        r.sb.stub('runner', 'print -r -- "HOME=$HOME"', folder=r.sb.path('fake'))
+        r.runner_says('print -r -- "HOME=$HOME"')
         return r
 
     def test_runscaler_runs_with_the_ci_home(self):

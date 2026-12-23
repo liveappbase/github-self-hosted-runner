@@ -422,6 +422,22 @@ class TestStep4Config(unittest.TestCase):
         k = w.keys()
         self.assertEqual(w.value('restore'), w.value('backup'))
         self.assertLess(k.index('restore'), k.index('recover-target'))
+
+    def test_a_window_an_older_release_left_open_gets_its_own_backup_back(self):
+        """a release before the copies were named config.NAME.toml kept the backup as config.toml.backup: RECOVER reads
+        the path that the journal names, so an install over an open window does not lose its backup"""
+        w = killed(self, 'enable-start')
+        new = w.value('backup')
+        old = os.path.join(os.path.dirname(new), 'config.toml.backup')
+        os.rename(new, old)
+        text = read_text(w.u.window)
+        self.assertEqual(text.count('backup %s\n' % new), 1)
+        with open(w.u.window, 'w') as f:
+            f.write(text.replace('backup %s\n' % new, 'backup %s\n' % old))
+        recover(w, ok=1)
+        assert_runs(self, w, w.pre)
+        self.assertEqual(w.value('restore'), old)
+        assert_closed(self, w)
         self.assertEqual(stops(w), ['check failed'])
         self.assertIn('interrupted', w.family()['stops'][0]['detail']['text'])
         self.assertIsNone(w.family()['candidate'])

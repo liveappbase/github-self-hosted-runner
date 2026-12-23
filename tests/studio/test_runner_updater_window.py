@@ -26,7 +26,7 @@ import time
 import unittest
 from unittest import mock
 
-from tests.studio.support import group_gone
+from tests.studio.support import TOML_ONLY, group_gone
 from tests.studio.test_runner_updater import BACKGROUND, FIX, HEALTHZ, IMG, IMG2, P, Rig, config, proc_line, read_text
 from tests.studio.test_runner_updater_state import Paths, fam, lib_run, lines_of, state, stop
 from tests.studio import test_golden_build as gb
@@ -104,7 +104,7 @@ cfg=${2:-$C}
 [[ -f $S/validate-prehook.$n ]] && source $S/validate-prehook.$n   # before it reads the config
 print -r -- "$n ${2:-configured} $(/usr/bin/shasum -a 256 < $cfg | /usr/bin/cut -c1-64)" >> $S/validate.calls
 [[ -f $S/validate-hook.$n ]] && source $S/validate-hook.$n
-spec=$S/validate; [[ -f $S/validate.$n ]] && spec=$S/validate.$n
+''' + TOML_ONLY + '''spec=$S/validate; [[ -f $S/validate.$n ]] && spec=$S/validate.$n
 read rc fix < $spec
 /bin/cat $fix
 exit $rc
@@ -395,7 +395,7 @@ class TestRebuild(unittest.TestCase):
         self.assertGreater(int(at), mtime)
         self.assertEqual(w.calls('golden-gate'), [[out, '--journal', w.u.window]])
         self.assertEqual([v[1] for v in w.validates()], [w.value('backup'), w.r.sb.path(
-            'state', 'runner-updater', 'windows', w.windows()[0] + '.d', 'config.toml.target'), 'configured'])
+            'state', 'runner-updater', 'windows', w.windows()[0] + '.d', 'config.target.toml'), 'configured'])
         self.assertIn('\nrunner-updater: family %s: host pin %s\n' % (FAM, V0), w.status())
 
     def test_rebuild_adopts_the_version_golden_build_logged_for_a_hand_built_image(self):
@@ -1609,6 +1609,10 @@ class TestFutureMtime(unittest.TestCase):
         self.assertTrue(os.path.exists(w.r.flag))
         self.assertEqual([e[2] for e in w.enables()], [sha(w.pre)])
         self.assertEqual(w.r.log_bytes(w.value('found')), found)
+        # each copy of the config that the window keeps has a name runscaler reads: a person can validate it as it is
+        wdir = os.path.dirname(w.value('found'))
+        self.assertEqual(sorted(n for n in os.listdir(wdir) if n.startswith('config.')),
+                         ['config.backup.toml', 'config.found.toml', 'config.hand.toml', 'config.target.toml'])
         self.assertEqual(sorted(s['stop'] for s in w.family()['stops']), ['HAND CHANGE', 'check failed'])
         self.assertFalse(os.path.exists(w.u.window))
         self.assertNotIn('another run holds', w.r.cmd('pass').stdout)
