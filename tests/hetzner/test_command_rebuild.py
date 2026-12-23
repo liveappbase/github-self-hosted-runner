@@ -209,6 +209,32 @@ class FourSets(unittest.TestCase):
                     g.none(r)
                     self.assertEqual((g.p.config(), g.held()), (text, []))
 
+    def test_switch_now_of_a_held_no_idle_wants_one_image_first(self):
+        """NO IDLE of V held, and the extra set alone on another image, or with no image line: `switch-now` refuses, names
+        each set's image and the step that ends it, starts no window and holds no other STOP. The control, one image:
+        it switches all four sets to V and the STOP is gone."""
+        for other in (ref(digest(36)), None, ref(OLD)):
+            with self.subTest(other=other):
+                g = C4(self)
+                g.state(lambda f: f.update(stops=[stop('NO IDLE', V, digest=NEW)]))
+                g.by_hand(other_image(g.before, EXTRA, other))
+                text = g.p.config()
+                g.mark()
+                if other == ref(OLD):
+                    r = g.cmd('switch-now', FAM)
+                    self.assertEqual(value(g.one(r), 'version'), V)
+                    self.assertEqual((g.lines(), g.held()), (dict.fromkeys(ALL, ref(NEW)), []))
+                    continue
+                r = g.cmd('switch-now', FAM, rc=1)
+                images = dict(dict.fromkeys(ALL, ref(OLD)), **{EXTRA: other or 'none'})
+                self.assertIn('runner-updater: REFUSE switch-now hz-docker: no window: its sets (%s) do not name one image in '
+                              'config.toml (%s): put the image the pool must run on the runner-image line of every set'
+                              % (', '.join(sorted(ALL)), ', '.join(images[n] for n in sorted(ALL))), r.stdout)
+                self.assertIn('then restart runscaler when no job runs', r.stdout)
+                g.none(r)
+                self.assertEqual([s['stop'] for s in g.held()], ['NO IDLE'])
+                self.assertEqual((g.p.config(), g.restarts()), (text, (0, 0, 0)))
+
 
 @needs_container
 class NoBaseline(unittest.TestCase):

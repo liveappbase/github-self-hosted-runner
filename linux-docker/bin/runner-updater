@@ -1651,13 +1651,16 @@ rb_hold() {
 # THE ROLLBACK'S PRECONDITIONS ON THE FILES (the r3 FOLD; the Studio's ru_rb_window), each of ONE copy:
 # CLINES (the candidate's lines) V (its version) -> 0 when config.toml's family lines are those; 1 + REPLY, the HAND
 # CHANGE text (a pending hand edit, a person's hand switch, config.toml.prev put back: a rollback would replace that
-# file unseen)
+# file unseen). After a change of the sets it names the steps that keep the candidate too, but only while the last pass's
+# R1 has no rollback verdict (r1.json): with one, the next pass rolls back between those steps
 rb_lines() {
-  local cl next="the next pass tries again"
+  local cl keep= next="the next pass tries again"
   [ "$RB_SAY" = pass ] || next="then run back again"
   cl=$(switched_lines "$CFG") || cl=
   if sets_changed "$1" "$cl"; then
-    REPLY="$REPLY: a rollback would undo that change unseen, so no rollback window starts; put the candidate's config back (with its sets and its image), restart runscaler on it, and $next; to keep runner $2 instead: after that restart, $(build_line "$2"), then \`runner-updater rebuild $FAMILY $2\`"
+    ! jq -e --arg f "$FAMILY" '(.families[$f].verdict // "") != "rollback"' "$PASSDIR/r1.json" > /dev/null 2>&1 \
+      || keep="; to keep runner $2 instead: after that restart, $(build_line "$2"), then \`runner-updater rebuild $FAMILY $2\`"
+    REPLY="$REPLY: a rollback would undo that change unseen, so no rollback window starts; put the candidate's config back (with its sets and its image), restart runscaler on it, and $next$keep"
     return 1
   fi
   [ -n "$cl" ] || cl="no readable family lines"
@@ -2641,8 +2644,8 @@ sn_ended() {
 # fix 1, opus F2); else `pool-image.sh recover --unattended --now` (THE IDLE RESTART with no pair; every other
 # reason RECOVER keeps a journal open stays: then its line, exit 1); an open switch journal RECOVER FIRST ended: "done"
 # only when its TARGET runs (sn_ended), and no `up`. Else: one restart per run; OFF -> REFUSE; (b) a held NO IDLE of V:
-# `up --unattended V D --now` with its detail.digest (a VERSION of another version, or an open candidate: REFUSE); the
-# close drops NO IDLE (E-8); (c) else rebuild's target (cmd_target) with --now, and --keep-prev when an open
+# `up --unattended V D --now` with its detail.digest (a VERSION of another version, an open candidate, or sets that do
+# not name one image: REFUSE); the close drops NO IDLE (E-8); (c) else rebuild's target (cmd_target) with --now, and --keep-prev when an open
 # candidate's lines run; nothing to switch to: REFUSE "nothing waits for idle"; config.toml names the target already and
 # no runscaler is proven to run it: up's shortcut with --now restarts runscaler into it (B4b fix 1, opus F1). DISK
 # checked before a window (a REFUSE)
@@ -2690,6 +2693,8 @@ do_switch_now() {
       || back_refuse "$RB_SAY: STOP NO IDLE holds runner $v: switch-now switches that release (\`runner-updater switch-now $FAMILY $v\`), never runner $VARG"
     c=$(printf '%s\n' "$ST" | jq -r --arg f "$FAMILY" '.families[$f].candidate.version // empty')
     [ -z "$c" ] || back_refuse "$RB_SAY: one open release per family: hz-docker has an open candidate (runner $c), and its STOP NO IDLE (runner $v) waits for the next pass, which drops it"
+    c=$(switched_lines "$CFG") || c=
+    if [ -n "$c" ] && ! one_image "$c"; then two_images "$c"; back_refuse "$RB_SAY: no window: $REPLY"; fi
     disk_ok || back_refuse "$RB_SAY: no window: STOP DISK: $DISK_WHY"
     CT_V=$v CT_D=$d CT_HOW="the release of its STOP NO IDLE"
     cmd_switch --now

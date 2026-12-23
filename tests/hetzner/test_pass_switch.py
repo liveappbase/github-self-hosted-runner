@@ -440,7 +440,9 @@ class FourSets(unittest.TestCase):
     def test_a_hand_edit_of_one_other_set_holds_hand_change(self):
         """After the switch, a person changes the image of the extra set alone, of the Docker set alone, or removes the
         extra set, and restarts: `back` exits 1 and R1's pass exits 0, each holds HAND CHANGE, and neither starts a
-        window. The same edit of config.toml.prev alone: ROLLBACK FAILED, and no window."""
+        window. The same edit of config.toml.prev alone: ROLLBACK FAILED, and no window. A set removed: the step that
+        keeps the candidate is named only while R1 has no rollback verdict (the next pass would undo it), by a pass and
+        by the `back` after it."""
         third = ref(digest(36))
         for what in (EXTRA, DOCKER, 'removed', 'prev'):
             for who in ('back', 'r1'):
@@ -465,6 +467,17 @@ class FourSets(unittest.TestCase):
                     self.assertEqual([s['stop'] for s in g.held()], [want], r.stdout[-3000:])
                     self.assertEqual((g.p.config(), len(g.p.closed()), g.restarts()), (text, n, (1, 1, 0)))
                     self.assertIsNone(g.p.window())
+                    if what != 'removed':
+                        continue
+                    keep = '; to keep runner %s instead: ' % V
+                    said, = [s['detail']['text'] for s in g.held()]
+                    self.assertIn("the pool's sets changed after the switch: ", said)
+                    self.assertEqual(keep in said, who == 'back', said)
+                    if who == 'r1':
+                        self.assertTrue(said.endswith('restart runscaler on it, and the next pass tries again'), said)
+                        g.p.updater('back', FAM)
+                        said, = [s['detail']['text'] for s in g.held()]
+                        self.assertTrue(said.endswith('restart runscaler on it, and then run back again'), said)
 
     def test_a_state_of_two_sets_on_a_pool_of_four_stops_and_says_the_next_steps(self):
         """Sets added after the switch: the state's candidate has two lines, config.toml four. `back` would drop the
@@ -518,22 +531,31 @@ class FourSets(unittest.TestCase):
                 self.assertEqual((g.held(), g.restarts()), ([], (2, 2, 0)))
                 self.assertEqual((g.fam()['candidate'] or {}).get('version'), None if step == 'back' else V)
 
-    def test_after_an_accept_back_stops_when_sets_were_added_and_when_there_is_nothing_to_go_back_to(self):
-        """Sets added after the accept (config.toml.prev and `previous` hold two): the window stops before its rename
-        (ROLLBACK FAILED: the kept config differs in more than the image). A pool that runs the previous image on all
+    def test_after_an_accept_back_stops_when_the_sets_changed_and_when_there_is_nothing_to_go_back_to(self):
+        """Sets added after the accept (config.toml.prev and `previous` hold two), or a set removed (host.conf, pool.env
+        and config.toml hold three): the window stops before its rename (ROLLBACK FAILED: the kept config differs in
+        more than the image), so `back` never brings a set back or drops one. A pool that runs the previous image on all
         four sets already: a REFUSE, and no window."""
-        for what in ('added', 'already'):
+        for what in ('added', 'removed', 'already'):
             with self.subTest(what):
                 g, _, _ = self.accepted()
                 if what == 'added':
                     g.p.write(g.p.rpath('config.toml.prev'), only(g.before, {MAIN, SMALL}), 0o600)
                     g.state(lambda f: f.update(previous=dict.fromkeys((MAIN, SMALL), ref(OLD))))
+                elif what == 'removed':
+                    conf = g.p.read(g.p.path('host.conf'))
+                    g.p.write(g.p.path('host.conf'), ''.join(l for l in conf.splitlines(True)
+                                                             if not l.startswith('EXTRA2_')), 0o644)
+                    g.p.pool_env(**NUMS)
+                    many = 'concurrent = %d\n' % (NUMS['CONCURRENT'] + 2)
+                    self.assertEqual(g.after.count(many), 1)
+                    g.by_hand(only(g.after, set(ALL) - {EXTRA}).replace(many, 'concurrent = %d\n' % NUMS['CONCURRENT']))
                 else:
                     g.by_hand(g.before)
                 text, n = g.p.config(), len(g.p.closed())
                 r = g.p.updater('back', FAM)
                 self.assertEqual(r.returncode, 1, r.stdout[-3000:] + r.stderr)
-                if what == 'added':
+                if what != 'already':
                     self.assertEqual([s['stop'] for s in g.held()], ['ROLLBACK FAILED'])
                     self.assertIn('(sets or numbers changed since the switch)', r.stdout)
                 else:

@@ -4,9 +4,9 @@
 # (linux-docker/README.md; needs this release's linux-docker/ as ~/build):
 #   ssh RS_USER@<host> 'bash -s -- MODE' < linux-docker/setup/03-runscaler.sh
 # The set names, groups and labels are the host config's (host.conf.example):
-#   MODE real [DIGEST] two sets: MAIN_SET    (group GROUP, labels self-hosted + MAIN_LABEL) and the small lane
+#   MODE real [DIGEST] every set: MAIN_SET   (group GROUP, labels self-hosted + MAIN_LABEL), the small lane
 #                      SMALL_SET             (same group, labels self-hosted + SMALL_LABEL, 1 runner, its own
-#                      cpu/memory: SMALL_CPU/SMALL_MEMORY)
+#                      cpu/memory: SMALL_CPU/SMALL_MEMORY) and each EXTRA<n>_SET (THE EXTRA SETS, below)
 #   MODE real DIGEST --image-only   real, from a person's `pool-image.sh up` (NO EXPOSURE BEFORE THE COMPARE, below)
 #   MODE render DIGEST STAGED   real's sets, for an image switch of the updater (below); it installs nothing
 #   MODE stage VERSION RULE     real's sets and config.toml's image with runscaler VERSION, from `pool-image.sh
