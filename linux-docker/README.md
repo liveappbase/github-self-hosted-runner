@@ -124,7 +124,7 @@ git clone --branch v<version> --depth 1 https://github.com/liveappbase/github-se
    Then the same line with `<RUN_USER>`.
 
 12. **The first job.** Put this file into `.github/workflows/` of a repository that the runner group serves, on its default branch, and put your label in `runs-on`:
-   ```yaml
+   ```
    name: linux-runner-check
    on: workflow_dispatch
    permissions: {}
