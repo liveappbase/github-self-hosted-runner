@@ -83,7 +83,7 @@ RUNNER_SHA = '25a065af409ffa317ab4d5a3b614dd15fc9c40f2172bc1b35a1b1258e919a388'
 
 
 def guest_text(tc):
-    """The guest part of bin/golden-emudhra (the text between the EOS markers)."""
+    """The guest part of bin/golden-emudhra (the text between its two markers)."""
     text = read(os.path.join(REPO, 'bin', 'golden-emudhra'))
     tc.assertEqual(text.count(GUEST_START), 1)
     start = text.index(GUEST_START) + len(GUEST_START)

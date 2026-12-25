@@ -1,6 +1,6 @@
 """bin/golden-emudhra: the guest's Node census blocks, the host's node-diff compare after the census step, and --gate.
 
-The guest part runs locally as a copy of the text between its EOS markers, with gtimeout, the runner folder and the
+The guest part runs locally as a copy of the text between its two markers, with gtimeout, the runner folder and the
 Homebrew bundle rewritten into the test's folder, and stub Node executables. The host part runs as a copy whose tart is
 a stub that answers each guest step (the argument after golden-emudhra-guest) from scenario files.
 """

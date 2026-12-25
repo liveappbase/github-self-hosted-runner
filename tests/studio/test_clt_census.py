@@ -9,7 +9,7 @@ dialog instead of running. SHIMS is the list on the build Mac, by this command (
 THE SCOPE: every file that runs on the host: bin/*, install, setup/*.sh. Both spellings are a call: the absolute path
 (/usr/bin/git) anywhere in code, and a bare name (git) where a command starts. Comments and quoted text are not code
 (a `$(...)` inside double quotes is). The one exception is golden-emudhra's GUEST block (from `GUEST=$(cat <<'EOS'` to
-its `EOS` line): it runs in the VM's guest, never on the host. What opened the dialog on the Studio on 2026-10-25 is
+its end marker): it runs in the VM's guest, never on the host. What opened the dialog on the Studio on 2026-10-25 is
 not known; this census finds nothing today, and keeps it so.
 """
 import os
