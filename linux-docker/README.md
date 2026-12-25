@@ -278,7 +278,15 @@ Each release pins its own runscaler, and a release's scripts refuse one they do 
 | v0.2.2-rc.3 | v0.23.0-liveapp.3 | v0.22.0 |
 | v0.2.2-rc.4 and this one | v0.23.0-liveapp.4 | v0.23.0-liveapp.3 |
 
-Two different ways back. **runscaler alone** (it does not serve, or its jobs fail): from v0.23.0-liveapp.4 to v0.23.0-liveapp.3 with this release's files, as below; it works on every host that runs this release. **To an older release's files** after that: only to v0.2.2-rc.3, which knows v0.23.0-liveapp.3. The releases before it refuse that runscaler, and no tested way leads back to them.
+There are two different ways back.
+
+**runscaler alone** (it does not serve, or its jobs fail): from v0.23.0-liveapp.4 to v0.23.0-liveapp.3, with this release's files, as below. One case needs a step before it: a host with a Docker set that has a capability list (`EXTRA<n>_DIND_CAPS=CAP:…`), because v0.23.0-liveapp.3 cannot start such a daemon. There, first set `EXTRA<n>_DIND_CAPS=privileged` for each such set, with the four steps of "A Docker set's daemon" (below). In step 4, `enable --now` is enough: do not wait for `READY` or for a job, because the runscaler you are leaving may not serve. Then take the way back.
+
+**To an older release's files:**
+
+- v0.2.2-rc.4: install its files. It knows the same two runscalers, so runscaler stays as it is.
+- v0.2.2-rc.3: first runscaler alone, as above; then install its files.
+- An older one: its scripts refuse both runscalers, and no tested way leads back to it.
 
 For people who change this repository: to move this pin to a newer runscaler, follow the procedure in [../docs/upgrades/read-points.md](../docs/upgrades/read-points.md): read the upstream diff against this host's read points, then the pull request's size follows from what it touches. The pin is our fork (liveappbase/runscaler): a newer upstream runscaler comes in as a new fork release, which carries our changes (the drain fix, the slot pool and its config keys) or drops them on purpose.
 
