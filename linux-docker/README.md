@@ -6,7 +6,13 @@ This folder is the repository's Linux host type: a Linux server where [runscaler
 - Jobs run on a `runners` network, with a pinned seccomp profile, no-new-privileges and an init process; `docker.dind` is always false. `runner-start` refuses to start runscaler with a config that would give a job a Docker socket.
 - Every value of the host (the users, ports, address, organization, token name, set names and labels) is in ONE host config file, `/etc/liveapp-ci/host.conf`. The scripts hold none of them, and each one refuses to run without that file.
 
-Status: these scripts run one host (Ubuntu 26.04, x86_64, Docker 29.9.0). They moved here unchanged except that the host values left them, and except the release path (`02-d1.sh build VERSION`, then `pool-image.sh up VERSION` from its build record: "A new runner release" below), `03-runscaler.sh render`, `pool-image.sh`'s unattended modes ("The updater's switch and rollback" below), and the updater's `bin/runner-updater` with its timer (`setup/04-timer.sh`: "The updater: status, on, off, pass, build" below), which are new and have not yet run on that host. `runner-start` refuses any Docker version other than the one the seccomp profile was cut from (29.9.0).
+Status: before v1, and in daily use on real Ubuntu 26.04 hosts (x86_64, Docker 29.9.0). Ubuntu 24.04 is tested only in CI containers. The updater has switched a live host with the two standard sets to a new runner release; its automatic rollback has run only in tests. In v0.2.2-rc.4 the updater cannot roll back a host that has extra sets (`EXTRA<n>_SET`): on such a host, leave it OFF on that release and use "A new runner release" below. `runner-start` refuses any Docker version other than the one the seccomp profile was cut from (29.9.0).
+
+**Names the scripts fix, so type them as they are:** `hz-docker` (the updater's name for the one image family of a Linux host, on every host), `/etc/liveapp-ci/host.conf`, `~/build` and `~/bin`. **Names that are yours:** every value of `host.conf`, among them the users, the set names, the labels and the token file. In a command, replace each word in `<…>`.
+
+**Which release to install:** the one GitHub marks **Latest** ([Releases](https://github.com/liveappbase/github-self-hosted-runner/releases/latest)); one marked "Pre-release" is for testing. Read this page at the tag of the release you install, because the steps belong to that release's files.
+
+**There is no network wall.** A job can reach the internet and every address this server can reach, your local network included ([../SECURITY.md](../SECURITY.md)).
 
 ## Files
 
@@ -24,7 +30,7 @@ Status: these scripts run one host (Ubuntu 26.04, x86_64, Docker 29.9.0). They m
 | `setup/install-release.run-line` | — | The template of a release's install line, `linux-install-line.txt` (the release build renders it with the release's tarball URL, its sha256, its version and its tag): one bash line that downloads the tarball, checks its sha256, unpacks it and runs its `install-release.sh` ("A release of this repository, by its install line", below). |
 | `setup/install-release.sh` | RS_USER, RUN_USER | Run only by a release's install line: Install step 3 for the user it runs as, and as RS_USER Install step 4 and step 3's end, each checked first ("A release of this repository, by its install line", below). |
 | `bin/runner-updater` | RS_USER, RUN_USER | The runner-image updater, one program for both users. As RS_USER: `status`, `on`, `off`, `pass`, which ends a window a cut left, measures, asks the decision core, rolls the pool back on R1's verdict, accepts a candidate on KEEP's verdict, and switches the pool to a due runner release at an idle moment, and a person's commands: `back hz-docker` (a rollback), `retry hz-docker` (clears the STOPs whose next step it is), `rebuild hz-docker` (a switch to RUN_USER's new build of the version config.toml names) and `switch-now hz-docker` (a switch that does not wait for idle). As RUN_USER: `status`, `on`, `off`, `pass`, which builds the image of the latest runner release that is old enough, and `build VERSION` ("The updater: status, on, off, pass, build" below). Install step 10 links it into `~/bin` of both users; Install step 11 starts its timer. |
-| `setup/d81-root` | RS_USER | Renders a host's one root change and its undo, each with the operator's line (it shows the checked script and runs it only on `yes`), and checks the result after `03-runscaler.sh real` (`--check`). The D81's approved cutover (its Docker set, dvitest, its slots); the D81 Docker set's narrow daemon and its go-live, `--narrow` and `--go-live` ("The D81's Docker set: narrow, then live", below); and `--dvitest-only`, which turns dvitest on and changes nothing else ("dvitest on a host with no Docker set", below). It writes only its output files and starts no program. |
+| `setup/d81-root` | RS_USER | Renders one root change of the host and its undo, each with the operator's line (it shows the checked script and runs it only on `yes`), and checks the result. **On your host only one mode works: `--dvitest-only`**, which turns dvitest on ("dvitest on a host with no Docker set", below). Its other modes (no flag, `--narrow`, `--go-live`) accept only one maintainers' host, by its exact set names, labels and sizes, and refuse every other host: "A Docker set's daemon", below, has the way for yours. It writes only its output files and starts no program. |
 | `bin/runner-start` | RS_USER | The unit's start command: checks the config, D1, the registry and the token files, then starts runscaler. |
 | `bin/validate-class` | RS_USER | The class of one `runner-start validate` result (PASS, API-ONLY, NON-API or UNKNOWN): the same rule as the Mac's `bin/validate-class`. |
 | `bin/pool-ready` | RS_USER | Is runscaler serving exactly the named sets, each ready? |
@@ -42,6 +48,8 @@ Status: these scripts run one host (Ubuntu 26.04, x86_64, Docker 29.9.0). They m
 
 ## Install
 
+**Docker 29.9.0, exactly.** A plain `apt install` gives you the newest version, which `runner-start` refuses at step 9. With Docker's own apt repository set up ([docs.docker.com](https://docs.docker.com/engine/install/ubuntu/)), run as root: `apt-cache madison docker-ce` lists the versions; install the 29.9.0 one with `apt-get install docker-ce=<VERSION_STRING> docker-ce-cli=<VERSION_STRING> docker-ce-rootless-extras=<VERSION_STRING> containerd.io uidmap`, then keep it with `apt-mark hold docker-ce docker-ce-cli docker-ce-rootless-extras`. `docker version` must show 29.9.0 before you go on. Upgrade Docker only when a release of this repository names a newer version.
+
 You need: a dedicated x86_64 Linux host with systemd, root ssh with your key, Docker Engine 29.9.0 with its rootless extras (`dockerd-rootless-setuptool.sh`) and `uidmap`, and `python3` (3.11 or newer), `curl`, `jq`, `ss`, `nsenter` and `ip` on it. The jq must be a version that `core/TESTED_JQ` lists for `core` (the `jq` package of Ubuntu 26.04 and of 24.04 is one): the updater's switch stops under any other. The scripts touch no root Docker daemon and no other user.
 
 Run every line below from your laptop, in a checkout of the release you chose (replace `<host>`, `<version>` and the user names with yours):
@@ -58,7 +66,7 @@ git clone --branch v<version> --depth 1 https://github.com/liveappbase/github-se
    ```
    ssh root@<host> 'bash -s' < linux-docker/setup/01-users.sh
    ```
-3. **The files (once as RUN_USER, once as RS_USER).** A release that carries `linux-install-line.txt` does this step and step 4 with that one line, each user's run checked before it changes anything ("A release of this repository, by its install line", below); the lines here are the way by hand, for a release before it. On a host where the updater is installed (Install step 10), first see what RS_USER's updater holds, as RS_USER:
+3. **The files (once as RUN_USER, once as RS_USER).** On a fresh host you need only the one long line below that sends the files, once for each user; everything about the updater and a "window journal" is for a host that already has the updater. A release that carries `linux-install-line.txt` does this step and step 4 with that one line, each user's run checked before it changes anything ("A release of this repository, by its install line", below); the lines here are the way by hand, for a release before it. On a host where the updater is installed (Install step 10), first see what RS_USER's updater holds, as RS_USER:
    ```
    ssh <RS_USER>@<host> '~/bin/runner-updater status'
    ```
@@ -70,7 +78,7 @@ git clone --branch v<version> --depth 1 https://github.com/liveappbase/github-se
    ```
    ssh <RS_USER>@<host> '~/bin/runner-updater pass; ~/bin/runner-updater status'
    ```
-4. **runscaler's download (RS_USER).** runscaler v0.23.0-liveapp.4, the release this one pins. On a fresh host (no `~/bin/runner` yet) 03-runscaler.sh installs it, and checks its sha256 before it extracts anything. A host that runs runscaler already keeps the one it has: only `pool-image.sh runscaler` changes it, from this download ("runscaler: the release this one pins, and the way back", below). First, on a host that ran the release before, keep its v0.23.0-liveapp.3 download, which step 3 moved aside with the old `~/build`: it is the way back's, so the way back then needs no download. The line copies it only when its sha256 is the way back's (03-runscaler.sh's `WAYBACK_TGZ_SHA`), and else says so and copies nothing. It looks under both names that download has had, the newest `~/build.prev.*` first: `dl/runner-v0.23.0-liveapp.3-linux-amd64.tar.gz` (a release that pins v0.23.0-liveapp.4, this one among them) and `dl/runner-linux-amd64.tar.gz` (a release that pinned v0.23.0-liveapp.3):
+4. **runscaler's download (RS_USER).** On a fresh host, go straight to "Then the download" below: the first line is for a host that ran an older release, and on a fresh one it only prints `NOT KEPT`. runscaler v0.23.0-liveapp.4, the release this one pins. On a fresh host (no `~/bin/runner` yet) 03-runscaler.sh installs it, and checks its sha256 before it extracts anything. A host that runs runscaler already keeps the one it has: only `pool-image.sh runscaler` changes it, from this download ("runscaler: the release this one pins, and the way back", below). First, on a host that ran the release before, keep its v0.23.0-liveapp.3 download, which step 3 moved aside with the old `~/build`: it is the way back's, so the way back then needs no download. The line copies it only when its sha256 is the way back's (03-runscaler.sh's `WAYBACK_TGZ_SHA`), and else says so and copies nothing. It looks under both names that download has had, the newest `~/build.prev.*` first: `dl/runner-v0.23.0-liveapp.3-linux-amd64.tar.gz` (a release that pins v0.23.0-liveapp.4, this one among them) and `dl/runner-linux-amd64.tar.gz` (a release that pinned v0.23.0-liveapp.3):
    ```
    ssh <RS_USER>@<host> 'w=$(sed -n "s/^WAYBACK_TGZ_SHA=\([0-9a-f]\{64\}\)$/\1/p" ~/build/setup/03-runscaler.sh); k=; for f in $(ls -1d ~/build.prev.*/dl/runner-v0.23.0-liveapp.3-linux-amd64.tar.gz ~/build.prev.*/dl/runner-linux-amd64.tar.gz 2> /dev/null | LC_ALL=C sort -r); do if [ -n "$w" ] && [ "$(sha256sum < "$f" | cut -d" " -f1)" = "$w" ]; then k=$f; break; fi; done; if [ -n "$k" ]; then mkdir -p ~/build/dl && cp "$k" ~/build/dl/runner-v0.23.0-liveapp.3-linux-amd64.tar.gz && echo "KEPT $k as ~/build/dl/runner-v0.23.0-liveapp.3-linux-amd64.tar.gz"; else echo "NOT KEPT: no v0.23.0-liveapp.3 download in ~/build.prev.*/dl (none has the way back sha256): the way back downloads it"; fi'
    ```
@@ -82,7 +90,7 @@ git clone --branch v<version> --depth 1 https://github.com/liveappbase/github-se
    ```
    ssh <RUN_USER>@<host> 'bash -s' < linux-docker/setup/02-d1.sh
    ```
-6. **The pool's numbers (RS_USER).** `CONCURRENT` must be `MAX + 1` (one slot for the small lane). Size them for your host:
+6. **The pool's numbers (RS_USER).** With the two standard sets, use `CONCURRENT` = `MAX` + 1 (one slot for the small lane). It may never be more than the number of jobs all sets together may run. Size them for your host: `CONCURRENT` x the largest `CPU` should be at most the host's CPUs, and `CONCURRENT` x the largest `MEMORY` (MiB), plus a few GiB for the host itself, at most its RAM. The numbers below need 12 CPUs and about 16 GB:
    ```
    ssh <RS_USER>@<host> 'install -d -m 700 ~/.config/runner && umask 077 && printf "CONCURRENT=3\nCPU=4\nMEMORY=4096\nMAX=2\nSMALL_CPU=2\nSMALL_MEMORY=2048\n" > ~/.config/runner/pool.env'
    ```
@@ -91,9 +99,9 @@ git clone --branch v<version> --depth 1 https://github.com/liveappbase/github-se
    gh api -X POST orgs/<ORG>/actions/runner-groups -f name=<GROUP> -f visibility=selected -F allows_public_repositories=false
    ```
    For a repository URL there is no group to create: `GROUP` must be `Default`.
-8. **The token (RS_USER).** Create it as the Mac README says ([../README.md](../README.md), Install step 15). Put it into the file the host config's `TOKEN_FILE` names, from a hidden prompt:
+8. **The token (RS_USER).** Create it as the Mac README says ([../README.md](../README.md), Install step 15). Put it into the file the host config's `TOKEN_FILE` names, from a hidden prompt (bash or zsh):
    ```
-   read -rs "t?GitHub token: " && print -rn -- "$t" | ssh <RS_USER>@<host> 'umask 077 && cat > ~/.config/runner/<TOKEN_FILE>'; unset t
+   printf 'GitHub token: '; IFS= read -rs t && printf %s "$t" | ssh <RS_USER>@<host> 'umask 077 && cat > ~/.config/runner/<TOKEN_FILE>'; unset t
    ```
    This line is for the first token only. To change the token later, use "Token rotation" (below), never this line: its `cat >` empties the live file first, so a bad paste leaves no good token on disk.
 9. **runscaler (RS_USER).** On a fresh host, one with no `~/bin/runner`, it installs runscaler v0.23.0-liveapp.4 from step 4's download: its sha256 checked, into `~/bin/runner.new`, then renamed over `~/bin/runner`. On a host with one, it keeps it as it is and checks the config with it: runscaler v0.23.0-liveapp.4, or v0.23.0-liveapp.3 (the way back, and the runscaler of a host installed before this release). Any other runscaler there, and it stops before it changes anything, naming `pool-image.sh runscaler`, the one step that changes runscaler ("runscaler: the release this one pins, and the way back", below). The config it renders names runscaler's log with a top-level `log-file` line: `runner.log` in RS_USER's `~/.config/runner`, the file the updater and `pool-image.sh` read (without that line, runscaler v0.10 and later write their log elsewhere). `runner-start` refuses a config whose `log-file` is another file or is inside a table, and a config with no `log-file` line, on every runscaler. It must end with `03 DONE (real)`:
@@ -115,6 +123,26 @@ git clone --branch v<version> --depth 1 https://github.com/liveappbase/github-se
    ```
    Then the same line with `<RUN_USER>`.
 
+12. **The first job.** Put this file into `.github/workflows/` of a repository that the runner group serves, on its default branch, and put your label in `runs-on`:
+   ```yaml
+   name: linux-runner-check
+   on: workflow_dispatch
+   permissions: {}
+   jobs:
+     check:
+       runs-on: [self-hosted, <MAIN_LABEL>]
+       timeout-minutes: 5
+       steps:
+         - run: |
+             id
+             gh --version
+             curl -fsS -o /dev/null -w 'github.com http %{http_code}\n' https://github.com
+             if sudo -n true 2> /dev/null; then echo "sudo works: it must not"; exit 1; else echo "sudo refused, as it should be"; fi
+   ```
+   Then run it: `gh workflow run linux-runner-check.yml -R <owner>/<repo>` (with that file name). It must end green. Two limits for everyone who writes a workflow for this host: `sudo` does not work in a job, and a job in the two standard sets has no Docker (no `docker build`, no service containers). A Docker set gives a job its own Docker ("A Docker set's daemon", below).
+
+**Keep the runner current.** GitHub stops giving jobs to a runner version some time after a newer one comes out (plan with 30 days), and then your jobs stay queued. Nothing updates the runner while the updater is OFF. So do one of these: turn the updater ON for both users ("The updater: status, on, off, pass, build", below; first read "Status" at the top of this page), or do "A new runner release", below, for each release of [actions/runner](https://github.com/actions/runner/releases).
+
 ## Token rotation
 
 Change the token before it expires. `~/build/bin/runner-token`, as RS_USER, does it in two steps: `rotate` puts the new token on disk only after GitHub accepted it, and `restart` restarts runscaler at a quiet time and proves that runscaler runs the token on disk. runscaler reads its token only when it starts, so until `restart` it runs the old one.
@@ -122,7 +150,7 @@ Change the token before it expires. `~/build/bin/runner-token`, as RS_USER, does
 1. **A new token (on GitHub).** Create a NEW token with the same settings as the old one (Install step 8), and do not use "Regenerate token" on the old one. Both tokens then work until you delete the old one, so the host keeps serving jobs with the old token until its restart. If the organization requires an owner to approve the token, wait until GitHub shows it as approved: until then `rotate` refuses it.
 2. **rotate (RS_USER).** From a hidden prompt: the token goes on stdin, never into a command line:
    ```
-   read -rs "t?GitHub token: " && print -rn -- "$t" | ssh <RS_USER>@<host> '~/build/bin/runner-token rotate'; rc=$?; unset t; print "exit $rc"; (exit $rc)
+   printf 'GitHub token: '; IFS= read -rs t && printf %s "$t" | ssh <RS_USER>@<host> '~/build/bin/runner-token rotate'; rc=$?; unset t; echo "exit $rc"; (exit $rc)
    ```
    It writes the token to `<TOKEN_FILE>_next`, runs `runner-start validate` on a copy of config.toml that names that file, and only on PASS keeps the live file as `<TOKEN_FILE>.old` and renames the new one over `<TOKEN_FILE>`. It must end with `NEW TOKEN WRITTEN AND VALID` and `exit 0`. A refusal changes nothing and names its fix. It restarts nothing.
 3. **restart (RS_USER), at a quiet time.** It waits up to 60 minutes for the pool to be quiet (the updater's own idle rule), restarts runscaler (`systemctl --user try-restart runscaler`, a drain: it ends when no job runs, at most 70 minutes; it never starts a stopped unit), and then proves that runscaler runs the token on disk: the process started after the token file changed, and every set is READY (it waits up to 10 minutes for that). If runscaler already started after the change, it restarts nothing and gives only the proof:
@@ -196,6 +224,8 @@ As RS_USER, `runner-updater status` names the release state: `release <tag> is p
 
 ## gh from GitHub's apt repository: this release's image, and the way back
 
+Every release since v0.2.0 has this image. Read this section only when you update a host from a release before v0.2.0; "this release" in it means yours, and "the release before" the older one.
+
 This release's runner image installs gh from GitHub's own apt repository (cli.github.com), not Ubuntu's: Ubuntu's gh (2.45.0 on noble) is under most of gh's published security advisories. The repository's key is a file of `image/`, `githubcli-archive-key.asc`, which the build checks by its fingerprint before apt reads the repository (`image/apt-key-pinned.sh`), and the gh it installs must be at least the version in `image/gh-floor` (`image/gh-floor-ok.sh`; 02-d1.sh step 6 (b) checks the built image again, and writes no build record below it). So this release has a new image recipe, and it holds nothing: the pool keeps the image it runs until the next runner release, which RUN_USER's pass builds with this release's recipe and RS_USER's pass switches to in the normal window (at an idle moment; then observed for 72 hours, and rolled back on R1's verdict, as after any switch). Until then every pass of RS_USER's updater prints, after its `hz-docker` line, `hz-docker: the image recipe changed (...)` with the runner version the pool runs, and writes no STOP; `status` shows the latest pass's lines (`last pass ... ago`). So the default is one step:
 
 1. Install step 3 for both users, then Install step 4 (both of its lines, the one that keeps the v0.23.0-liveapp.3 download first).
@@ -240,7 +270,17 @@ In the last two cases the next pass prints no `the image recipe changed` line.
 
 ## runscaler: the release this one pins, and the way back
 
-To move this pin to a newer runscaler, follow the procedure in [../docs/upgrades/read-points.md](../docs/upgrades/read-points.md): read the upstream diff against this host's read points, then the pull request's size follows from what it touches. The pin is our fork (liveappbase/runscaler): a newer upstream runscaler comes in as a new fork release, which carries our changes (the drain fix, the slot pool and its config keys) or drops them on purpose.
+Each release pins its own runscaler, and a release's scripts refuse one they do not know:
+
+| Release | runscaler it pins | its way back |
+|---|---|---|
+| v0.2.0 to v0.2.2-rc.2 | v0.22.0 | v0.12.0 |
+| v0.2.2-rc.3 | v0.23.0-liveapp.3 | v0.22.0 |
+| v0.2.2-rc.4 and this one | v0.23.0-liveapp.4 | v0.23.0-liveapp.3 |
+
+Two different ways back. **runscaler alone** (it does not serve, or its jobs fail): from v0.23.0-liveapp.4 to v0.23.0-liveapp.3 with this release's files, as below; it works on every host that runs this release. **To an older release's files** after that: only to v0.2.2-rc.3, which knows v0.23.0-liveapp.3. The releases before it refuse that runscaler, and no tested way leads back to them.
+
+For people who change this repository: to move this pin to a newer runscaler, follow the procedure in [../docs/upgrades/read-points.md](../docs/upgrades/read-points.md): read the upstream diff against this host's read points, then the pull request's size follows from what it touches. The pin is our fork (liveappbase/runscaler): a newer upstream runscaler comes in as a new fork release, which carries our changes (the drain fix, the slot pool and its config keys) or drops them on purpose.
 
 This release pins runscaler v0.23.0-liveapp.4, and v0.23.0-liveapp.3 (the runscaler of a host installed before it; it has the slot broker, so a host with dvitest keeps it on the way back) is the way back. Install step 9 installs v0.23.0-liveapp.4 on a fresh host only. On a host that runs runscaler, `pool-image.sh runscaler` is the one step that changes it, as RS_USER, in this order:
 
@@ -295,13 +335,15 @@ The updater after the step: the step changes no runner image, so a pass, ON or O
 
 ## dvitest on a host with no Docker set
 
+**Optional.** [dvitest](https://github.com/liveappbase/dvitest) (npm: `@liveapp/dvitest`) runs a developer's vitest tests on this host, in slots that no CI job uses at that moment. Skip this section if you do not use it. The steps here prepare the host: the user, its limits and the shared slots. How a developer then sends tests to it is in dvitest's own README. A host that has a Docker set or any other extra set has no supported way to add dvitest yet: the tool below refuses it.
+
 `d81-root --dvitest-only` turns dvitest on and changes nothing else. It names no set or label, so it works on a host whose lanes this repository does not name. It needs the runscaler this release pins (the step above): only it has the slot pool that dvitest claims from.
 
 The rule: the new host config is today's, byte for byte, with exactly three lines added after its last line, in this order: `DVITEST=on`, `HOST_RESERVE_MIB=<MiB kept for the host, at least 1024, no leading 0>` and `DVTEST_USER=<a user of its own>`. Today's host config has none of them and no extra set. The config that `03-runscaler.sh preview` renders from it must be the host config's (budget-check's agree) and fit the host: concurrent x the largest cpu <= nproc, and concurrent x the largest memory + HOST_RESERVE_MIB <= MemTotal. Anything else: refused, nothing written.
 
 The steps, as RS_USER unless named (each only when the one before passed):
 
-1. Write the new host config and render the config: `bash ~/build/setup/03-runscaler.sh preview NEWHOST ~/.config/runner/pool.env OUT.toml` (OUT.toml outside `~/.config/runner`).
+1. Write the new host config (NEWHOST, mode 0644) and render the config. Give NEWHOST, OUT.toml and OUT_DIR as absolute paths, and make the folder OUT_DIR first: `bash ~/build/setup/03-runscaler.sh preview NEWHOST ~/.config/runner/pool.env OUT.toml` (OUT.toml outside `~/.config/runner`).
 2. `python3 -I ~/build/setup/d81-root --dvitest-only NEWHOST OUT.toml OUT_DIR`: `root-change.sh`, `root-undo.sh` and the operator's line for each. Keep OUT_DIR and the printed lines (the undo's line carries its sha256): after the change the render refuses (the host config has DVITEST), so this `root-undo.sh` is the only way back.
 3. `python3 -I ~/build/bin/budget-check OUT.toml NEWHOST`: GREEN.
 4. `systemctl --user disable --now runscaler` (the drain lets busy jobs finish).
@@ -309,11 +351,16 @@ The steps, as RS_USER unless named (each only when the one before passed):
 6. `bash ~/build/setup/03-runscaler.sh real`, then `python3 -I ~/build/setup/d81-root --check --dvitest-only ~/.config/runner/config.toml`. GREEN, or stop and do not start runscaler. The check also reads back what root installed: dvtest's slice drop-in and the reaper's slot must be the installed config's.
 7. `systemctl --user enable --now runscaler`; then `budget-check --live`.
 
-No AppArmor profile of our own: Ubuntu 26.04's `bwrap-userns-restrict` profile lets dvitest's bubblewrap make its user namespace (as on the D81). The way back, in this order: as RS_USER `systemctl --user disable --now runscaler`; the operator runs the line the render printed for `root-undo.sh` (it takes the host config of before or after the change, and no other); then as RS_USER `bash ~/build/setup/03-runscaler.sh real` (a config with no dvitest slots: runner-start refuses dvitest slots without DVITEST) and `systemctl --user enable --now runscaler`. The dvtest user, its slice and the reaper stay.
+No AppArmor profile of our own: Ubuntu 26.04's `bwrap-userns-restrict` profile lets dvitest's bubblewrap make its user namespace. The way back, in this order: as RS_USER `systemctl --user disable --now runscaler`; the operator runs the line the render printed for `root-undo.sh` (it takes the host config of before or after the change, and no other); then as RS_USER `bash ~/build/setup/03-runscaler.sh real` (a config with no dvitest slots: runner-start refuses dvitest slots without DVITEST) and `systemctl --user enable --now runscaler`. The dvtest user, its slice and the reaper stay ("Uninstall", below, removes them).
 
 ## A Docker set's daemon
 
-A Docker set (host config `EXTRA<n>_DOCKER=yes`) gives each of its jobs a Docker daemon of its own. `EXTRA<n>_DIND_CAPS` says how that daemon runs:
+A Docker set (host config `EXTRA<n>_DOCKER=yes`) gives each of its jobs a Docker daemon of its own. To describe one:
+
+- In the host config: `EXTRA1_SET`, `EXTRA1_LABEL`, `EXTRA1_DOCKER=yes`, `EXTRA1_DIND_CAPS` (below) and `EXTRA1_DIND_DIGEST`, the digest of Docker Hub's image `docker:29.9.0-dind`. Any machine with Docker prints it (the `Digest:` line): `docker buildx imagetools inspect docker:29.9.0-dind`.
+- In RS_USER's `~/.config/runner/pool.env`, six more lines, for example `EXTRA1_MAX=1`, `EXTRA1_CPU=2`, `EXTRA1_MEMORY=2048`, `EXTRA1_DIND_CPU=4`, `EXTRA1_DIND_MEMORY=8192` and `EXTRA1_DIND_PIDS=4096`. A job of this set uses both parts, so count both when you size the host, and raise `CONCURRENT` if it should run beside the others.
+
+On a fresh host, do this before Install step 9. `EXTRA<n>_DIND_CAPS` says how that daemon runs:
 
 - `privileged`: a privileged daemon, with no capability list and no seccomp profile.
 - A capability list, `CAP:CAP...`: the daemon gets exactly these capabilities and no others, and the seccomp profile `config/seccomp-dind-v29.9.0.json`. That profile is the jobs' profile (`seccomp-userns-min-v29.9.0.json`) with one rule added: `keyctl`, `add_key` and `request_key` fail with ENOSYS, so the daemon's own containers start without a session keyring, and no key call is allowed.
@@ -324,27 +371,14 @@ The narrowest list measured for `docker:29.9.0-dind` on Ubuntu 26.04 with rootle
 
 Without SYS_ADMIN and NET_ADMIN the daemon does not start, and without any one of the 11 defaults tested alone (all but AUDIT_WRITE, SETFCAP and SYS_CHROOT) the daemon or the containers it runs fail. Only runscaler v0.23.0-liveapp.4 or later starts such a daemon (03-runscaler.sh's `NARROW_DIND`): a render with a list for another runscaler is refused. 03-runscaler.sh checks the profile's sha256 before it renders, and `runner-start` checks it again before each start (`~/build` changes with every release install). The jobs' profile alone does not work.
 
-A change of a host's Docker set to a capability list, and its way back, are planned root changes with their own reviewed steps, not hand steps of this README (on the D81: the next section). The code holds the order: until the host config marks the set `privileged` again, 03-runscaler.sh refuses a render for v0.23.0-liveapp.3 (the runscaler way back: `NARROW_DIND`), and `runner-start` refuses a config whose daemon keys do not match the host config's mark for each set (a Docker set or not; `privileged` or a list): a privileged set has no capability list and no daemon profile, a set with a list has a list and the profile, whose sha256 it checks. It does not compare the list's capabilities or the image with the host config: `03-runscaler.sh` renders those. A release before this one has no `seccomp-dind-v29.9.0.json`: install one only on a host whose Docker sets are all privileged.
+A change of a host's Docker set to a capability list, and its way back, need a stop of runscaler, at a quiet time. The same steps add a set to a host that runs already. On a host with dvitest, take dvitest's way back first (the section above): its limits are computed for the sets it was turned on with. Keep a copy of the old host config and `pool.env` first; the way back is the same steps with that copy:
 
-## The D81's Docker set: narrow, then live
+1. As RS_USER: `systemctl --user disable --now runscaler` (busy jobs finish first). If the change removes or renames a set, delete the old one from GitHub now, while the host config still names it: `~/bin/runner-start delete <set name>`, twice. The first must say `Deleted runner scale set`, the second `No runner scale set named`.
+2. As root: put the changed host config in place (Install step 1). As RS_USER: change `pool.env` if the numbers change.
+3. As RS_USER: `bash ~/build/setup/03-runscaler.sh real`. It must end with `03 DONE (real)`; if it refuses, put the copies back.
+4. As RS_USER: `systemctl --user enable --now runscaler`, then the `pool-ready` line of Install step 9, then one job on the set's label.
 
-Two root changes take the D81's Docker set from the cutover's privileged daemon under the probe label (`liveapp-linux-d81-docker-probe`) to the narrow daemon (the measured list above and the dind profile), and then to its live name `liveapp-linux-d81-docker` and label `liveapp-linux-docker-nosudo`. The D81 never serves `liveapp-linux-docker`: that label stays the Studio's, whose containers allow sudo (`docker codex`). Each render prints the operator's steps in order, the way in and the way back: follow the printed steps. Both renders refuse unless `~/bin/runner` is the runscaler this release pins (v0.23.0-liveapp.4, 03-runscaler.sh's `BIN_SHA`): with another one, `03 real` refuses after the root line and no set starts.
-
-1. The narrow change. As RS_USER, write NEWHOST: `/etc/liveapp-ci/host.conf` with only the Docker set's `EXTRA<n>_DIND_CAPS=privileged` line changed to the list above, nothing else. Then:
-   ```
-   bash ~/build/setup/03-runscaler.sh preview NEWHOST ~/.config/runner/pool.env OUT.toml
-   python3 -I ~/build/setup/d81-root --narrow NEWHOST OUT.toml OUT_DIR
-   ```
-   The render refuses anything else (another byte, a list that is not exactly the measured one, a config whose lanes or sizes are not the cutover's). Its printed way in: the window's latch; stop; the root line; `03 real`; `d81-root --check --narrow`; start; read back. The set keeps its name, so there is no delete, and runscaler's log says `Scale set reused`.
-2. Prove the narrow daemon on the probe label before the go-live (Docker jobs dispatched to the probe label, green).
-3. Before the go-live, move C1's `OUT_DIR/root-live.sh` (the retired privileged go-live) into a `junk/` folder there: its line then refuses (not a regular file). This release renders no `root-live.sh`.
-4. The go-live, only after the narrow change. NEWHOST is the narrow host config with only the Docker set's `EXTRA<n>_SET` and `EXTRA<n>_LABEL` changed to `liveapp-linux-d81-docker` and `liveapp-linux-docker-nosudo`. Preview it as in step 1, then, into a new folder:
-   ```
-   python3 -I ~/build/setup/d81-root --go-live NEWHOST OUT.toml OUT_DIR2
-   ```
-   It refuses unless `/etc/liveapp-ci/host.conf` is the narrow change. Its printed way in deletes the probe set twice BEFORE the root line (runner-start refuses a delete once the host config no longer names the set): the first delete ends `Deleted runner scale set`, the second `No runner scale set named`. Then `03 real`, `d81-root --check --go-live`, start, and the read-back: `Scale set created` for `liveapp-linux-d81-docker`, no probe set on GitHub, and the Studio's Docker set still lists both its labels.
-
-The way back past the go-live, in this order, each by the steps its own render printed: the go-live's way back (its printed steps first delete `liveapp-linux-d81-docker` twice, BEFORE its root line, while the configs still name the set; the root line's `root-undo.sh` deletes nothing; the check after it is `--check --narrow`), then the narrow render's `root-undo.sh` (the check after it is C1's plain `--check`), then C1's `root-undo.sh`. Each undo takes only the host config its change installed, so keep each OUT_DIR and its printed lines.
+What the code refuses: until the host config marks the set `privileged` again, 03-runscaler.sh refuses a render for v0.23.0-liveapp.3 (the runscaler way back: `NARROW_DIND`), and `runner-start` refuses a config whose daemon keys do not match the host config's mark for each set (a Docker set or not; `privileged` or a list): a privileged set has no capability list and no daemon profile, a set with a list has a list and the profile, whose sha256 it checks. It does not compare the list's capabilities or the image with the host config: `03-runscaler.sh` renders those. A release before this one has no `seccomp-dind-v29.9.0.json`: install one only on a host whose Docker sets are all privileged.
 
 ## The updater's switch and rollback
 
@@ -406,7 +440,7 @@ The runner-image updater is one program for both users, `~/bin/runner-updater` (
   ```
 - Under a jq that `core/TESTED_JQ` does not list for `core`, `status` and a pass that is ON (of either user) print `STOP untested jq` (exit 3) and the line that runs the core's tests with it. A state file of another format, or with an entry this release does not read (a newer release wrote it), makes every command print `WAIT` (exit 4) and change nothing; one it cannot read is `REFUSE` (exit 1), and it is left as it is. A pass or `status` whose decision core waits (the core's own state, kept in the state file, is of a format it does not read) prints `WAIT` (exit 4) too, `status` after its lines: `status` writes nothing, and a pass keeps the core's own state as it was, while what it did before it asked the core (RECOVER, the apply step, `STOP POOL DOWN`) stays. An answer of the core that is not one of its own is `STOP core could not decide` (exit 1).
 - A pass has no facts (`REFUSE no facts`, exit 1) when config.toml's lines would mislead the core, among them a top-level `log-level` other than `"info"` (what 03-runscaler.sh renders) or `"debug"`: at `warn` or `error` runscaler logs no finished job, so a quiet log would look like a healthy one.
-- The weekly runner watchdog (`watchdog/run`) asks the owner to run `<its --hz line> runner-updater status`, by the bare name. An ssh command has no `~/bin` on its PATH, so the `--hz` line must put RS_USER's `~/bin` on it, in this shape:
+- The weekly runner watchdog (`watchdog/run`) is optional, and nothing here installs it ([../README.md](../README.md), "The watchdog"). For a Linux host its arguments are `--repo OWNER/REPO --family hz-docker=hz:<MAIN_LABEL>,<SMALL_LABEL>` and the `--hz` line. It asks you to run `<its --hz line> runner-updater status`, by the bare name. An ssh command has no `~/bin` on its PATH, so the `--hz` line must put RS_USER's `~/bin` on it, in this shape:
   ```
   --hz 'ssh <RS_USER>@<host> PATH=/home/<RS_USER>/bin:/usr/local/bin:/usr/bin:/bin'
   ```
@@ -456,6 +490,8 @@ A closed journal whose rejection cannot be written (`STOP the window journal ...
 
 ## Upgrading from a release before this one
 
+Only for a host installed from a release before v0.2.0. On a later one, your host config has `RUNNER_VERSION` and the host has the updater: do this instead, in this order: this release's files (its install line, or Install steps 3 and 4); then `pool-image.sh runscaler` ("runscaler: the release this one pins, and the way back", above); and only then "A new runner release", if you want a newer runner. In the other order, `pool-image.sh up` refuses the old runscaler. In this section, "this release" means v0.2.0 or later.
+
 This release adds the host-config key `RUNNER_VERSION`: the runner version a full 02-d1.sh run builds. This release's 02-d1.sh refuses to run without it, with `02-d1.sh: REFUSE /etc/liveapp-ci/host.conf lacks RUNNER_VERSION`, before it changes anything. Set it to the runner version the pool runs now, before you run a script of this release. The lines below change that one key in the host config installed on the host; every other line stays as it is. (This release no longer reads `PROBE_SET`, `PROBE_LABEL`, `C1_SET`, `C1_GROUP` and `C1_LABEL`: 03-runscaler.sh's one-off modes `probe` and `c1` are gone. Their lines may stay in the host config.)
 
 1. Read that version (as RS_USER). It starts the image that config.toml names, with no network, and prints its runner's version, as `pool-image.sh up` reads it. It must print exactly one version; if it prints none or two, stop: config.toml does not name one image for every set.
@@ -482,11 +518,13 @@ This release's updater keeps one more entry in RS_USER's state: `due`, the runne
 
 ## The log-file line
 
-From this release, `03-runscaler.sh real` renders a top-level `log-file` line into config.toml, with a comment line above it: the `runner.log` in RS_USER's `~/.config/runner`, the file the updater and `pool-image.sh` read. Without that line, runscaler v0.10 and later write their log elsewhere, and the old `runner.log` stays as it is: the updater would read that quiet file as a healthy log.
+From v0.2.0, `03-runscaler.sh real` renders a top-level `log-file` line into config.toml, with a comment line above it: the `runner.log` in RS_USER's `~/.config/runner`, the file the updater and `pool-image.sh` read. Without that line, runscaler v0.10 and later write their log elsewhere, and the old `runner.log` stays as it is: the updater would read that quiet file as a healthy log.
 
 A config.toml without the line is one an older release rendered: every config 03-runscaler.sh rendered since the release before this one has it. This release's `runner-start` refuses a config with no `log-file` line on every runscaler (v0.9.5, the one release that wrote `runner.log` beside such a config, is no longer the way back), and a `back` to a kept config with no line refuses before it changes anything (`runner-start` would refuse that config at the restart, and CI would be down). Do not add the line by hand, and do not run 03-runscaler.sh by hand for it: on a host that still runs such a config, take the steps of the release before first. `pool-image.sh runscaler` ("runscaler: the release this one pins, and the way back", above), and the next `pool-image.sh up` to another image ("A new runner release", step 2), or the updater's switch, accept a render that differs from the config the pool runs in the image, in its comment lines (a comment line is not part of the config: the first line names the runscaler release) and in the `log-file` line alone, once, right after `log-level`, and only when that config has no `log-file` key. Each keeps all of its checks (pool.env's numbers must be the ones the pool runs, else `up` itself stops before it runs 03; every other value of the host config too, else 03 stops before it installs config.real.toml or config.toml, with config.toml as it was, and nothing restarts; by then 03 has installed this release's `runner-start`, `pool-ready`, `validate-class` and unit, each of which starts with either runscaler), and restarts runscaler when the pool is idle.
 
 ## A host that already runs these scripts from a hand copy
+
+Only for a host that was set up by copying these scripts by hand, before the releases existed. If you installed a release, skip to the last paragraph of this section, which is for every host.
 
 Until you do this, the host keeps running the files it has. The move installs the host config and this release's files, checks that the pool runs the config and image its records name, and does nothing else: it runs no 03 and restarts nothing. The scripts of this folder refuse to run without the host config, so it comes first:
 
@@ -518,7 +556,16 @@ Do not run 03-runscaler.sh by hand on the running pool: it installs config.toml 
 
 ## Uninstall
 
-Follow the header of `setup/01-users-undo.sh` (what must happen before it), then as root:
+**If you turned dvitest on, do this first:** its way back ("dvitest on a host with no Docker set", above) needs RS_USER and the host config, which the steps after it delete. Then these root lines remove what it leaves (replace `<DVTEST_USER>`; the last line deletes that user's home):
+
+```
+ssh root@<host> 'systemctl disable --now dvt-reaper.timer dvt-check.socket; rm -f /etc/systemd/system/dvt-reaper.service /etc/systemd/system/dvt-reaper.timer /etc/systemd/system/dvt-check.socket /etc/systemd/system/dvt-check@.service /etc/dvt-reaper.conf /usr/local/sbin/dvt-reaper; systemctl daemon-reload'
+```
+```
+ssh root@<host> 'u=$(id -u <DVTEST_USER>) && rm -f /etc/systemd/system/user-$u.slice.d/50-dvtest.conf && rmdir /etc/systemd/system/user-$u.slice.d; systemctl daemon-reload; userdel -r <DVTEST_USER>'
+```
+
+Then, on every host: follow the header of `setup/01-users-undo.sh` (what must happen before it), then as root:
 
 ```
 ssh root@<host> 'bash -s' < linux-docker/setup/01-users-undo.sh

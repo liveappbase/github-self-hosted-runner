@@ -19,7 +19,9 @@ Turn an Apple-silicon Mac into a GitHub Actions host that runs every job in a **
 - A root-owned `tart` shim admits a VM start only when a **live proof** of that wall (`wall-check`) matches the installed Tart, softnet and shim.
 - You install it from ONE published release, with ONE root step whose exact line is an immutable release asset.
 
-Status: **v0.2.2, pre-release.** The design and its reasons: [docs/design.md](docs/design.md). Day-to-day work: [docs/operations.md](docs/operations.md). What the wall does and does not protect: [SECURITY.md](SECURITY.md).
+Status: before v1. **Which release to install:** the one GitHub marks **Latest** ([Releases](https://github.com/liveappbase/github-self-hosted-runner/releases/latest)). A release marked "Pre-release" (its tag holds `-rc.`) is for testing; its notes say for which host type. This page describes the branch you read it on: after you choose a release, read this page at that release's tag.
+
+The design and its reasons: [docs/design.md](docs/design.md). Day-to-day work: [docs/operations.md](docs/operations.md). What the wall does and does not protect: [SECURITY.md](SECURITY.md). Two more pages are for people who change this repository, not for running a host: [core/README.md](core/README.md) and [docs/upgrades/read-points.md](docs/upgrades/read-points.md).
 
 Licence: [Apache-2.0](LICENSE) for the code in this repository. What it downloads keeps its own licence (below).
 
@@ -32,6 +34,7 @@ Licence: [Apache-2.0](LICENSE) for the code in this repository. What it download
 - IPv4 behind a NAT router. **ONE network only:** turn Wi-Fi off when the Mac is on Ethernet (wall-check stops when two network ports have an address).
 - Outbound access to the public DNS resolvers 1.1.1.1 and 8.8.8.8, to OpenDNS, and to `checkip.amazonaws.com`. OpenDNS and checkip.amazonaws.com must report the same public address.
 - The runner user is fixed in v0.x: a Standard user named **`ci`** with the home folder **`/Users/ci`**. The root-owned shim names these paths on purpose (it reads no path from the environment).
+- **Names the tools fix, so keep them as they are:** the user `ci`, the image name `liveapp-mac-golden-<yyyymmdd>`, the updater's family `mac-golden`, the folder `/usr/local/libexec/liveapp-ci` and the services `sh.liveapp.mac-runner` and `sh.liveapp.runner-updater`. The tools look for these exact names. **Names that are only examples, so use your own:** the scale-set names and labels (`mac-ci`, `mac-ci-one`, `mac-ci-two`), `OWNER` in the token names, and the runner group.
 - The root step makes `/usr/local/bin` owned by root:wheel, mode 755, without ACLs, for good.
 
 ## Install
@@ -59,7 +62,7 @@ Do the steps in this order. Each step is one System Settings path or one line to
    ```
    Check it: `sudo /usr/sbin/sshd -T | grep -E '^(passwordauthentication|kbdinteractiveauthentication) '` must print `no` twice.
 9. **Router.** In your router's settings: NAT loopback (hairpin) off, UPnP and NAT-PMP off, administration from the internet off, and no port forwards to this Mac.
-10. **Install the release (as ci).** Open the release you chose on GitHub, open its asset `install-line.txt`, and run that one line as `ci` (over SSH or in ci's Terminal). Check the asset first ("Check a release" below). The line downloads the release, checks its sha256, unpacks it into `/Users/ci/mac-runner/` and runs its `install`. At the end, install prints what is still needed (ROOT LINE, WALL-CHECK, NEXT), and UPDATER: the runner-image updater, OFF on a fresh host ("The updater" below).
+10. **Install the release (as ci).** Open the release you chose on GitHub (the one marked Latest, see the top of this page), open its asset `install-line.txt`, and run that one line as `ci` (over SSH or in ci's Terminal). Check the asset first ("Check a release" below). The line downloads the release, checks its sha256, unpacks it into `/Users/ci/mac-runner/` and runs its `install`. At the end, install prints what is still needed (ROOT LINE, WALL-CHECK, NEXT), and UPDATER: the runner-image updater, OFF on a fresh host ("The updater" below).
 11. **The root step (in the admin's own session).** Run the one line in the asset `root-line.txt` of the same release. It copies `setup/02-wall.sh` to a root-owned file, runs it only if its sha256 is the release's, and installs softnet, the shim and its config into `/usr/local`. It prints `02-wall: installed …` on success.
 12. **The golden image (as ci).** `/Users/ci/bin/golden-build` — it downloads the pinned base image once (≈ 34 GB; ≈ 41 GB on disk), provisions the GitHub runner in a VM behind the wall, and prints `DONE: liveapp-mac-golden-<yyyymmdd>`. The first run takes as long as the download; a rebuild takes a few minutes. Its last step, the eMudhra stage, hardens the image against the 2026-10 eMudhra incident and checks the result; on a failure golden-build stops and makes no image ([docs/design.md](docs/design.md), "The eMudhra stage").
 13. **Configure the scale sets (as ci).** Edit `/Users/ci/.config/runner/config.toml` (install made it from [config/config.toml.example](config/config.toml.example) and set `cpu` and `memory` for this Mac). In each `[[scaleset]]`: `url`, `name`, `labels`, `token`, and `runner-image` = the name golden-build printed. Keep or change `disable-update` (what each value does is written beside it). Neither value keeps the runner current: a new runner comes with a release ("Update", step 6), or with the updater ("The updater").
@@ -73,9 +76,9 @@ Do the steps in this order. Each step is one System Settings path or one line to
     - Expiration: 90 days. Put the expiry date in your calendar: an expired token leaves jobs queued, and nothing on the Mac warns. Rotate it before then ([docs/operations.md](docs/operations.md), "Token rotation"; on a Linux host: [linux-docker/README.md](linux-docker/README.md), "Token rotation").
     - An organization can require an owner to approve the token. Until it is approved, step 16 fails: check the token's status on GitHub first.
 
-    Put it on the Mac from **your own terminal** (a hidden prompt; the token never appears on screen or in a command line). For `token = "env:RUNNER_TOKEN_OWNER"` the file is `token-owner` (the part after `RUNNER_TOKEN_`, in lower case; letters, digits and `_` only):
+    Put it on the Mac from **your own terminal**, in bash or zsh (a hidden prompt; the token never appears on screen or in a command line). For `token = "env:RUNNER_TOKEN_OWNER"` the file is `token-owner` (the part after `RUNNER_TOKEN_`, in lower case; letters, digits and `_` only):
     ```
-    read -rs "t?GitHub token: " && print -rn -- "$t" | ssh ci@<the Mac> 'umask 077 && cat > /Users/ci/.config/runner/token-owner && chmod 600 /Users/ci/.config/runner/token-owner'; unset t
+    printf 'GitHub token: '; IFS= read -rs t && printf %s "$t" | ssh ci@<the Mac> 'umask 077 && cat > /Users/ci/.config/runner/token-owner && chmod 600 /Users/ci/.config/runner/token-owner'; unset t
     ```
 16. **Validate (as ci).** `/Users/ci/bin/runner-start validate` must end with all checks passed.
 17. **Enable (as ci).** `/Users/ci/bin/runner-enable` — it refuses, with the reason, unless the root files, the stamp, the wall proof, the service and the lock are all right. Then check that runscaler started:
@@ -90,7 +93,7 @@ Do the steps in this order. Each step is one System Settings path or one line to
 
     Then run [examples/emudhra-check.yml](examples/emudhra-check.yml) the same way (its header says how to set it up). It must be green: it is the proof that the saved image holds the eMudhra fix.
 
-**First adopters:** install's fresh-host steps (creating the folders, writing config.toml, the first LaunchAgent load) have run only in review, not on a fresh Mac. Please send us install's full output (it holds no secret).
+**First adopters:** install's fresh-host steps (creating the folders, writing config.toml, the first LaunchAgent load) have run only in review, not on a fresh Mac. Please open an issue in this repository with install's full output (it holds no secret).
 
 ## Check a release
 
@@ -134,7 +137,7 @@ Run the tools by their absolute paths (`/Users/ci/bin/…`). A rollback to an ol
 
 The one text for every way back (also [docs/operations.md](docs/operations.md)'s). As ci:
 
-1. When the updater is installed: `/Users/ci/bin/runner-updater off`. When it refuses because a window is unfinished: `/Users/ci/bin/runner-updater pass`; when that pass names a cause, fix it and run `off` again; when it says RECOVER cannot read or act on the window record: the hand steps of "An unfinished window the updater cannot end" (CI is then up), and go on with the record left as it is. That works only for a way back to a release WITHOUT the updater (v0.1.0-rc.3): an older 0.2.x install refuses an open record too, so a way back between two 0.2.x releases needs the maintainer's clear first. Write down the 0.2.x folder that is current: `readlink /Users/ci/mac-runner/current`.
+1. When the updater is installed: `/Users/ci/bin/runner-updater off`. When it refuses because a window is unfinished: `/Users/ci/bin/runner-updater pass`; when that pass names a cause, fix it and run `off` again; when it says RECOVER cannot read or act on the window record: the hand steps of "An unfinished window the updater cannot end" (CI is then up), and go on with the record left as it is. That works only for a way back to a release WITHOUT the updater (v0.1.0-rc.3): an older 0.2.x install refuses an open record too, so a way back between two 0.2.x releases needs "Clear the record" (below) first. Write down the 0.2.x folder that is current: `readlink /Users/ci/mac-runner/current`.
 2. When the updater's agent is loaded (`launchctl print gui/$(id -u)/sh.liveapp.runner-updater` prints it) and no run holds the updater lock (`/usr/sbin/lsof /Users/ci/.local/state/runner-updater/lock` prints nothing):
    ```
    launchctl bootout gui/$(id -u)/sh.liveapp.runner-updater
@@ -147,27 +150,30 @@ The one text for every way back (also [docs/operations.md](docs/operations.md)'s
 
 - On v0.1.0-rc.3, `runner-enable --check` ENABLES CI (it ignores its arguments): never run it there.
 - Do not prune on the older release while a candidate is open (`status` showed one): its golden-prune ignores the protected list.
-- After a way back to a release without the link, the weekly watchdog's line for this host fails until 0.2.0 is back: tell the watchdog's owner, or expect its could-not-run ask.
-- With an unfinished window record left as it is (step 1), the updater's state stays ON: a later 0.2.x install refuses until the maintainer clears the record.
+- If you run the optional watchdog ("The watchdog" below): after a way back to a release without the link, its line for this host fails until 0.2.0 is back.
+- With an unfinished window record left as it is (step 1), the updater's state stays ON: a later 0.2.x install refuses until you clear the record ("Clear the record" below).
 
 ## The updater
 
 From release 0.2.0 the host carries the runner-image updater, `/Users/ci/bin/runner-updater`. It builds a new golden image when GitHub publishes a new runner, gates it, switches a family's scale sets to it in a window with CI disabled, watches the jobs on it for 72 h, and rolls back when they fail. Every rule: [docs/operations.md](docs/operations.md) ("The updater: status, on, off, pass, protect" and the sections after it).
 
+- **Leave it OFF for now, and update the runner by hand ("Update", step 6).** Two reasons:
+  - In every release up to v0.2.2-rc.4, a switch stops at its first check on a real host, with `STOP check failed`: no switch can finish. The fix is in the code after that release.
+  - On the runscaler this release pins, a validate that GitHub's API does not answer (`API-ONLY`) has skipped runscaler's own check of the image. The updater counts three of them as a pass, so during an API outage it could switch to an image that runscaler then refuses.
 - It is OFF after a fresh install, and an upgrade keeps it ON or OFF. Install prints `UPDATER` (the first line of `runner-updater status`) and, while it is OFF, a line `NEXT (optional)`.
 - Its timer, the LaunchAgent `sh.liveapp.runner-updater` (install loads it), runs `/Users/ci/bin/runner-updater pass --log /Users/ci/Library/Logs/mac-runner/runner-updater.log` every 10 min. While the updater is OFF a pass does nothing, but it still ends an unfinished window. The log has one block per pass, from `=== pass <UTC> pid N` to `=== end rc N <UTC>`; above 1 MiB it is renamed to `runner-updater.log.1`. What a pass could not write there goes to `runner-updater.err` beside it.
-- Turn it on, as ci:
+- To turn it on all the same (on a release after v0.2.2-rc.4, for example to test it), as ci:
   1. Write its families file, `/Users/ci/.config/runner-updater/families` (its folder 0700): one line per family, `FAMILY tart SET [SET ...]`, with every scale set of the family (its `name` in config.toml) on that ONE line. Only `mac-golden` has a builder in this release. For example:
      ```
      mkdir -m 700 -p /Users/ci/.config/runner-updater && print -r -- 'mac-golden tart mac-ci-one mac-ci-two' > /Users/ci/.config/runner-updater/families
      ```
   2. `/Users/ci/bin/runner-updater on` (it refuses a warm pool: a `pool-size` other than 0).
-  3. `/Users/ci/bin/runner-updater status` shows ON. The first pass holds `STOP NO BASELINE` until the family has a recipe baseline: run `/Users/ci/bin/runner-updater rebuild mac-golden` once (a full window, with CI disabled while it builds); the accept of the image it builds, after up to 72 h of jobs, writes the baseline.
+  3. `/Users/ci/bin/runner-updater status` shows ON. The first pass holds `STOP NO BASELINE` until the family has a recipe baseline: run `/Users/ci/bin/runner-updater rebuild mac-golden` once, when the date in UTC (`date -u`) is later than the date in the name of your newest image: there is one image name a day (a full window, with CI disabled while it builds); the accept of the image it builds, after up to 72 h of jobs, writes the baseline.
 - `/Users/ci/bin/runner-updater off` turns it off. While it is ON, a runner change is `runner-updater rebuild mac-golden`, never a hand golden-build.
 
 ### An unfinished window the updater cannot end
 
-A window journal (the record), `/Users/ci/.local/state/runner-updater/window`, that RECOVER says it cannot read or act on (a bug, or a damaged file), or a state the updater cannot load while that record is open: every pass stops there and acts on nothing, and install and `off` refuse. CI may be down. These hand steps bring CI back on a config chosen from the record. They delete no image and never touch the record. Then the maintainer clears it (below).
+A window journal (the record), `/Users/ci/.local/state/runner-updater/window`, that RECOVER says it cannot read or act on (a bug, or a damaged file), or a state the updater cannot load while that record is open: every pass stops there and acts on nothing, and install and `off` refuse. CI may be down. These hand steps bring CI back on a config chosen from the record. They delete no image and never touch the record. Then you clear it ("Clear the record", below). You need nobody else for any of this. If a step stops you, or you think the tool is at fault, open an issue in this repository with the record's text and what the step printed.
 
 Run them as ci, in this order:
 
@@ -180,7 +186,7 @@ Run them as ci, in this order:
    ```
    n=0; until [[ $(/Users/ci/bin/runner-lock-free) == free ]] || (( n++ >= 370 )); do sleep 10; done; /Users/ci/bin/runner-lock-free
    ```
-   Still `held` at the end: stop here, with CI as it is, and tell the maintainer. Then copy the config as found aside, never over a file, and check the copy (the two shas must be the same):
+   Still `held` at the end: stop here, with CI as it is, and find out what holds the lock (a runscaler that did not end its drain); do not go on before it says `free`. Then copy the config as found aside, never over a file, and check the copy (the two shas must be the same):
    ```
    c=/Users/ci/.config/runner/config.toml; f=$c.found.$(date -u +%Y%m%d%H%M%S); cp -n -p $c $f && shasum -a 256 $c $f
    ```
@@ -192,16 +198,16 @@ Run them as ci, in this order:
    ```
    /Users/ci/bin/runner-start validate > /Users/ci/validate.out 2>&1; /bin/zsh -f /Users/ci/mac-runner/current/bin/validate-class $? /Users/ci/validate.out
    ```
-   `PASS`: go to step 8. `API-ONLY` (GitHub's API did not answer): validate again, 20 s apart, up to 3 times; the third `API-ONLY` counts as a pass. `NON-API` or `UNKNOWN`: the NEXT choice. On runscaler v0.22.0, v0.22.1 and the pinned v0.23.0-liveapp.2, three `API-ONLY` do not cover the image: its validate checks the image only after GitHub's API answers. That is why the updater stays OFF on the pinned runscaler until its window checks the image itself.
+   `PASS`: go to step 8. `API-ONLY` (GitHub's API did not answer): validate again, 20 s apart, up to 3 times; the third `API-ONLY` counts as a pass. `NON-API` or `UNKNOWN`: the NEXT choice. On runscaler v0.22.0, v0.22.1 and the pinned v0.23.0-liveapp.2, three `API-ONLY` do not cover the image: its validate checks the image only after GitHub's API answers. That is one reason to leave the updater OFF ("The updater" above).
    1. The file with the last `installed` line's SHA, when the record is `kind rollback`, or has a `state-write switched` or `state-write rolled` line, or a `hand-change` line whose SHA is that SHA. It is the config itself when the config's sha is that SHA; else it is in the window's work folder, `/Users/ci/.local/state/runner-updater/windows/<the record's window ID>.d/`: the one `config.*` file there whose sha (`shasum -a 256 …/config.*`) is that SHA.
    2. The backup (the record's `backup` path), when its sha is the record's `config-sha`.
    3. The config as found (the copy of step 6).
-8. On the first choice that passes: note the time, `date -u`, then `/Users/ci/bin/runner-enable`. It counts only when it prints `runner-enable: enabled`. A refusal is never a reason to try the next choice (runner-enable reads no config): read its text. When it says `the runner lock is not free`, a runscaler still drains: go back to step 6's wait, then runner-enable again. When it says `a VM outside runscaler is running` and each VM it names is one of step 5's (a record VM still runs): step 5, then runner-enable again. Any other text (another VM too): stop here, with the validated choice in place and CI down, and tell the maintainer at once. Then the start check, within 10 min: `/Users/ci/.config/runner/enabled` exists and ONE runscaler runs that started AFTER that time (step 3's `TZ=UTC0 ps` line; both are UTC). launchd may wait up to 300 s before it starts one. When it does not start: `/Users/ci/bin/runner-disable`, then the NEXT choice. CI never starts on a config that did not validate. When every choice fails, CI stays down and the last choice tried is the config left in place: it did not validate, or did not start. Tell the maintainer at once.
-9. Tell the maintainer, with the record's text. Until the maintainer clears it, every pass stops at RECOVER and acts on nothing; `off` and install refuse.
+8. On the first choice that passes: note the time, `date -u`, then `/Users/ci/bin/runner-enable`. It counts only when it prints `runner-enable: enabled`. A refusal is never a reason to try the next choice (runner-enable reads no config): read its text. When it says `the runner lock is not free`, a runscaler still drains: go back to step 6's wait, then runner-enable again. When it says `a VM outside runscaler is running` and each VM it names is one of step 5's (a record VM still runs): step 5, then runner-enable again. Any other text (another VM too): the validated choice stays in place and CI is down. Fix what the text names, then run runner-enable again. Then the start check, within 10 min: `/Users/ci/.config/runner/enabled` exists and ONE runscaler runs that started AFTER that time (step 3's `TZ=UTC0 ps` line; both are UTC). launchd may wait up to 300 s before it starts one. When it does not start: `/Users/ci/bin/runner-disable`, then the NEXT choice. CI never starts on a config that did not validate. When every choice fails, CI stays down and the last choice tried is the config left in place: it did not validate, or did not start. Read the first error of `/Users/ci/validate.out`, fix the config it names (or put back an image it misses, from `tart list`), and do step 7 again with that file.
+9. Clear the record (below). Until you do, every pass stops at RECOVER and acts on nothing; `off` and install refuse.
 
-A residual: a rollback record whose target never ran goes back on the image R1 rejected (the backup), and its jobs may fail until the maintainer acts.
+A residual: a rollback record whose target never ran goes back on the image R1 rejected (the backup), and its jobs may fail until you put another image into config.toml.
 
-**The maintainer's clear**, after the hand steps, as ci:
+**Clear the record**, after the hand steps, as ci:
 
 1. When no run holds the updater lock (`/usr/sbin/lsof /Users/ci/.local/state/runner-updater/lock` prints nothing), boot the timer out, so no timer pass runs between the move and `off`:
    ```
@@ -220,6 +226,12 @@ A residual: a rollback record whose target never ran goes back on the image R1 r
 6. `/Users/ci/bin/runner-updater on` only after you compared, for each family, the candidate `status` shows (or none) with each set's `runner-image` line in config.toml: `status` reads no config, so it cannot show what runs.
 
 After a way back to v0.1.0-rc.3: rc.3's install removed the `/Users/ci/bin/runner-updater` link, and it has no updater agent. Run `off` from the 0.2.x folder you wrote down (`/Users/ci/mac-runner/<VERSION>/bin/runner-updater off`), skip lines 1 and 5, and do line 6 only after the next 0.2.x install.
+
+## The watchdog
+
+`watchdog/run` is optional, and install does not set it up. Once a week it can tell you that your hosts run an old runner, or that a new image fails its jobs. It reads GitHub and prints lines (`open TOPIC TEXT` and `clear TOPIC`); it sends nothing, so you connect those lines to your own alerts. Its header has the arguments. In them, `--studio` means your Mac host and `--hz` your Linux host: those two words are fixed.
+
+Without it, run `/Users/ci/bin/runner-updater status` once a week, and compare the runner version of a job log with the newest release of [actions/runner](https://github.com/actions/runner/releases).
 
 ## Move an existing host onto a release
 
@@ -252,7 +264,7 @@ sudo rm -rf /usr/local/libexec/liveapp-ci
 
 ## What it downloads, and their licences
 
-Nothing third-party is in this repository. install downloads each tool by digest ([setup/downloads.manifest](setup/downloads.manifest)), and golden-build downloads the GitHub runner by digest:
+No third-party program is in this repository. Two kinds of third-party data are: Docker's default seccomp profile and two profiles made from it (`linux-docker/config/seccomp-*.json`), and the public key of GitHub CLI's package repository (`linux-docker/image/githubcli-archive-key.asc`). install downloads each tool by digest ([setup/downloads.manifest](setup/downloads.manifest)), and golden-build downloads the GitHub runner by digest:
 
 - **Tart 2.41.1** and **softnet 0.24.1** — Functional Source License 1.1 with an Apache-2.0 future licence (FSL-1.1-ALv2). Running your own CI on your own Macs is fine. Selling hosted macOS runners to others is a competing use under that licence.
 - **runscaler v0.23.0-liveapp.2** (macOS hosts) and **v0.23.0-liveapp.4** (Linux hosts, [linux-docker](linux-docker/README.md)) — MIT. Our copy of [ysya/runscaler](https://github.com/ysya/runscaler) v0.23.0, upstream's last MIT release, with a fix so that a stop lets busy macOS jobs finish (upstream report: ysya/runscaler#95); v0.23.0-liveapp.4 adds one pool of slots per host that CI jobs take before other tests, and a Docker-in-Docker daemon that starts on a rootless Docker without privileged mode. Its repository is [liveappbase/runscaler](https://github.com/liveappbase/runscaler); each tarball carries the MIT LICENSE and a NOTICE that names the drain fix. Never run `runner update`: it installs upstream's latest release, which does not have the fix.

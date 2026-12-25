@@ -1,8 +1,11 @@
 # Upgrading runscaler: the read points and the procedure
 
-runscaler (ysya/runscaler) moves fast, and each host pins its own version:
+For people who change the runscaler version that this repository pins. If you only run a host, you do not need this page:
+you get a new runscaler by installing a new release of this repository, never with `runner update`.
 
-- the Studio: `setup/downloads.manifest`, the `runner-darwin-arm64.tar.gz` line (v0.22.1 when this file was written; now v0.23.0-liveapp.2, our MIT copy of v0.23.0 with the Tart drain fix, from liveappbase/runscaler: for a bump, FROM is v0.23.0 plus our commits, which a new copy must carry or drop on purpose);
+runscaler (ysya/runscaler) moves fast, and each host type pins its own version:
+
+- the Mac host: `setup/downloads.manifest`, the `runner-darwin-arm64.tar.gz` line (v0.22.1 when this file was written; now v0.23.0-liveapp.2, our MIT copy of v0.23.0 with the Tart drain fix, from liveappbase/runscaler: for a bump, FROM is v0.23.0 plus our commits, which a new copy must carry or drop on purpose);
 - the Linux host: `linux-docker/setup/03-runscaler.sh`, `PINNED=` (v0.22.0 when this file was written; now v0.23.0-liveapp.4, our MIT copy of v0.23.0 with the drain fix, one pool of slots per host and Docker-in-Docker on a rootless Docker, from liveappbase/runscaler: for a bump, FROM is v0.23.0 plus our commits, which a new copy must carry or drop on purpose).
 
 A read point is a place where this repository's code depends on what runscaler writes or does: a log message and its
@@ -22,8 +25,9 @@ a pull request that changes that host's pin.
    or a NEW call site of the same kind in any file (a new Tart call, a new log message our rules would need), and the
    listed `go.mod` modules.
 3. No row is touched: the bump is a pin change with no behaviour change for this host. One build round and one review
-   round, then a person merges it, and the host installs the merged release. On the Studio, until its own runscaler
-   install path exists, that install is an attended move: a person's step.
+   round, then a person merges it, and the host installs the merged release. On a Mac host, the
+   release's install line replaces runscaler (CI is disabled for it), and the check workflow runs after it. On a Linux
+   host, `pool-image.sh runscaler` does it.
 4. A row is touched: the full plan and review rounds for the touched rows, before the pin moves. Add or change the rows
    the change needs in the same pull request.
 5. Write what you read into the pull request: FROM, TO, the rows you checked, and each hit or "no hit".
@@ -31,10 +35,10 @@ a pull request that changes that host's pin.
 The tables are a checklist for a reader, not the input of a tool: a row says where to look and what breaks if it
 changes. A new read point in this repository's code gets its row in the same pull request that adds it.
 
-## The Studio's read points (owner: the Studio's maintainers)
+## The Mac host's read points
 
-Upstream paths are as at v0.22.1; "ours" is this repository unless a row names the Studio's move script
-(`steps.zsh`, kept by the Studio's maintainers). Line numbers are hints: look for the literal in the named file.
+Upstream paths are as at v0.22.1; "ours" is this repository. Some rows also name `steps.zsh`, a script the
+maintainers used for one move; it is not in this repository, so skip that name. Line numbers are hints: look for the literal in the named file.
 Checked again for the move to v0.23.0-liveapp.2: internal/health/health.go is unchanged; `Draining runners` and
 `Runner drain complete` gain a `pendingRegistrations` key (the readers match keys, so it is harmless); validate still
 checks GitHub's API before the Tart image (cmd/runner/cmd_validate.go).
@@ -81,9 +85,9 @@ checks GitHub's API before the Tart image (cmd/runner/cmd_validate.go).
 | upstream file | interface | ours | why |
 |---|---|---|---|
 | internal/provider/tart.go, internal/provider/tart_guest_network.go, internal/cachestore/tart.go, cmd/runner/main.go | every `"tart", "<subcommand>"` call and `runArgs` (`run NAME --no-graphics`, `--net-bridged=` only when set), `set --cpu/--memory`, `prune`, `list --format json`, guest `exec`s | bin/tart-shim (admits only `run runner-<8 hex> --no-graphics`, passes `list pull clone set get stop delete exec prune ip`, REFUSEs others) | a new subcommand or a new run arg is REFUSED by the shim: CI stops |
-| internal/provider/tart_guest.go | Tart home: `[tart] home`, else `$TART_HOME`, else `~/.tart`; config.json at `<home>/vms/<name>/config.json` | bin/runner-start (PATH, no HOME), bin/tart-shim (HOME=/Users/ci) | guest detection fails |
+| internal/provider/tart_guest.go | Tart home: `[tart] home`, else `$TART_HOME`, else `~/.tart`; config.json at `<home>/vms/<name>/config.json` | bin/runner-start (PATH, HOME=/Users/ci), bin/tart-shim (HOME=/Users/ci) | guest detection fails |
 | internal/provider/tart.go | the host coordinator: one slot per live VM, MAC `02:`+index, written before `run` | bin/tart-shim `set --random-mac` after it | MAC conflict |
-| internal/provider/tart.go, cmd/runner/tart_guests.go | macOS VM limit (2 per host, Apple), `concurrent` lease, per-set `max-runners`, the macOS permit | config (concurrent 2 now, 4 at N1) | capacity, start failures |
+| internal/provider/tart.go, cmd/runner/tart_guests.go | macOS VM limit (2 per host, Apple), `concurrent` lease, per-set `max-runners`, the macOS permit | config (`concurrent`) | capacity, start failures |
 | internal/provider/tart.go | Tart readiness: `tart exec <vm> true` (2 min), `test -x <runner-dir>/run.sh`, `nohup <runner-dir>/run.sh`, `pgrep -f Runner.Listener`, `grep -q "Listening for Jobs" /tmp/runner.log` (5 min) | bin/linux-image-build (run.sh wrapper, /opt/liveapp-runner), the golden image | a VM never becomes ready |
 | internal/provider/tart_network.go, internal/provider/tart_guest_network.go | DNS (`dns = []` keeps Tart's resolver), MTU auto (`/sbin/route -n get github.com`; guest `sudo -n ip link set … mtu`) | Linux set config (`dns []`, no mtu), the image's sudo | new guest commands |
 | internal/config/config.go, internal/config/load.go, internal/config/defaults.go | config keys and tables (`log-file concurrent health-address drain-timeout provider max-runners`; `[tart] runner-dir cpu memory pool-size cache-budget dns`; per set `url name token provider labels runner-group max-runners runner-image disable-update`; `[scaleset.tart] …`), removed-key hard errors, defaults (runner-dir, health, retry, drain 60m) | config.toml.example; ru_config / ru_pools (bin/runner-updater-lib) | the live config stops loading, or ru_config refuses |
@@ -95,7 +99,7 @@ checks GitHub's API before the Tart image (cmd/runner/cmd_validate.go).
 
 ### 5. Not in runscaler: also check these by hand
 
-- Tart itself (cirruslabs/tart; our pin ec6d2f79… in downloads.manifest): `list --source local -q` (one name per line; steps.zsh m0, m3), `clone`, `set --random-mac`, guest agent for `exec`.
+- Tart itself (openai/tart; the version and sha256 are in setup/downloads.manifest): `list --source local -q` (one name per line; steps.zsh m0, m3), `clone`, `set --random-mac`, guest agent for `exec`.
 - launchd: ThrottleInterval 300 (one restart inside 300 s waits), ExitTimeOut.
 - macOS: Apple's 2 macOS VMs per host.
 
@@ -103,18 +107,18 @@ checks GitHub's API before the Tart image (cmd/runner/cmd_validate.go).
 
 Upstream paths are as at v0.22.1; "ours" is this repository, and a path without a folder is in `linux-docker/`. Line
 numbers are hints: look for the literal in the named file. Each literal was found at v0.22.1 in its named file, except
-those under "Not found upstream" at the end (kept for the way back to an older runscaler). Rows of the Studio's half
+those under "Not found upstream" at the end (kept for the way back to an older runscaler). Rows of the Mac half
 marked SHARED are not repeated here: section 0 names the ones this host depends on too, and adds the core read points
-the Studio's half does not have.
+the Mac half does not have.
 
-### 0. SHARED rows (the Studio's half) Hetzner depends on, and core read points the Studio's half does not have
+### 0. SHARED rows (the Mac half) the Linux host depends on, and core read points the Mac half does not have
 
-Hetzner depends on these SHARED rows of the Studio's half (by literal), through the same core/*.jq copy (installed as
+The Linux host depends on these SHARED rows of the Mac half (by literal), through the same core/*.jq copy (installed as
 ~/build/core/ on the Linux host):
 
 - `Runner removed` (keys name instanceID reason jobId repo workflowRunId job result): core/r1.jq; also pool-image.sh
   (section 1 below adds what pool-image reads by word position).
-- reasons `job-completed` `exited` `readiness-failed` `scaled-down`: core/r1.jq; on Hetzner `readiness-failed` with no
+- reasons `job-completed` `exited` `readiness-failed` `scaled-down`: core/r1.jq; on the Linux host `readiness-failed` with no
   jobId is read as `exited` (r1.jq:90, the `$p != "tart"` rule).
 - `Runner started`: core/r1.jq reads it as nothing on a Docker family (r1.jq:93); pool-image.sh counts it (section 1).
 - `Job started for unknown runner (already removed?)`, `Job completed for unknown runner (already removed?)`: core/r1.jq
@@ -122,7 +126,7 @@ Hetzner depends on these SHARED rows of the Studio's half (by literal), through 
 - `Failed to start runner, will retry`, `failed to generate JIT config`: core/r1.jq; pool-image.sh.
 - the tart.go connect texts (`runner process exited on %s before connecting to GitHub`, `… right after connecting to
   GitHub`, `did not connect to GitHub within`): r1.jq:102-104 reads them on EVERY family, not only Tart (no `$p` gate).
-  Hetzner depends on them only in that a Docker start error never holds them; a Docker provider text that came to hold
+  The Linux host depends on them only in that a Docker start error never holds them; a Docker provider text that came to hold
   one would class as connect-class.
 - the log writer row (5-wide level column, `<set>: ` prefix, `YYYY-MM-DD HH:MM:SS ` in host local time): core/lib/logfmt.jq;
   pool-image.sh rec()/words() (section 1); config/runscaler.service sets TZ=UTC for it.
@@ -131,21 +135,21 @@ Hetzner depends on these SHARED rows of the Studio's half (by literal), through 
   pool-image.sh counts(), runner-facts.sh runs (section 2).
 - the Degraded rule (`ready` = ready && !draining && !degraded): the same readers.
 - the `runner validate` lines api_re / config_re and `All checks passed.`, exit 1: bin/validate-class (the bash copy;
-  section 3 adds its Hetzner-only lines).
+  section 3 adds its Linux-only lines).
 
-Core read points the Studio's half does not have (each is read by core/*.jq, so it is SHARED too):
+Core read points the Mac half does not have (each is read by core/*.jq, so it is SHARED too):
 
 | upstream file | literal | ours | if it changes |
 |---|---|---|---|
-| internal/health/health.go:118, :61 | the top-level array `scale_sets` and each entry's `name` (json tags `scale_sets`, `name`) | core/idle.jq:11,33,35 (`.scale_sets[]? \| select(.name == $n)`); core/r1.jq:302 ns_read; Hetzner: bin/pool-ready:31, pool-image.sh:761, runner-facts.sh:142 | every /healthz reader reads "absent from /healthz" / "NOT LISTED" / "does not serve": IDLE never, RUNS never, READY never (SHARED) |
+| internal/health/health.go:118, :61 | the top-level array `scale_sets` and each entry's `name` (json tags `scale_sets`, `name`) | core/idle.jq:11,33,35 (`.scale_sets[]? \| select(.name == $n)`); core/r1.jq:302 ns_read; the Linux host: bin/pool-ready:31, pool-image.sh:761, runner-facts.sh:142 | every /healthz reader reads "absent from /healthz" / "NOT LISTED" / "does not serve": IDLE never, RUNS never, READY never (SHARED) |
 | internal/health/health.go:69 (`metrics,omitempty`; set only once the set's metrics exist, :283-296) | `metrics` may be ABSENT (not an empty object) | core/idle.jq:13 ("no metrics" blocks idle); pool-image.sh:764 (`s.get("metrics") or {}`) | idle reads wrong while a set starts (SHARED) |
 | internal/controller/controller.go:177-199 (HandleJobCompleted), internal/controller/state.go:339-348 (markDone: `instance.job.result = result`), go.mod:8 (`github.com/actions/scaleset v0.5.0`) | `Runner removed reason=job-completed result=…`: the result passed through as the scaleset library gives it, values `succeeded` `failed` `canceled` (anything else is "other") | core/r1.jq:119; core/keep.jq:36-56 (KEEP accepts on succeeded); core/status.jq:36,68 | KEEP's counts lie: a release accepted or held on the wrong numbers (SHARED) |
 | internal/provider/ownership.go:28, :38 | runner names `runner-` + 8 hex (`^runner-[0-9a-f]{8}$`, NewRunnerName) | core/r1.jq:74 (vms: `runner-[0-9a-f]{8}` in the error text, the shim pairing) | the shim pairing finds no VM (SHARED; Tart only in effect) |
 | internal/provider/tart.go:893, :913 (the error appends `runner log:\n%s`, the guest runner's own log) | the runner's texts `deprecated and cannot receive messages` (r1.jq:101, Tart-gated) and `no longer exists on the server` (r1.jq:103) | core/r1.jq:101,103 | PINNED RUNNER RETIRED or the "none" class lost (SHARED; the texts are actions/runner's: section 5) |
 | internal/config/config.go:802-860 (NewLoggerWithWriter, NewScaleSetLoggerWithWriter: `TimeFormat: time.DateTime`, `Prefix: name`, charm text formatter), :863-865 (`demoteMessages`: `"Getting next message": true`), internal/config/logfile.go:204-209 (outputWriter: `colorprofile.NoTTY`), :149-163 (one Write per record, under one mutex) | the record form the core parses: local time `2006-01-02 15:04:05`, the set name as charm's prefix, no ANSI in runner.log, only the listed messages demoted to DEBUG, records written whole and in order | core/lib/logfmt.jq:28-33,76-80; core/r1.jq:22-27 (ORDER 10 s: "writes it under one lock") | a message we read demoted to DEBUG vanishes at info; ANSI or a new time form makes every record "no record" (SHARED) |
-| go.mod:7 | `charm.land/log/v2 v2.0.1` (the level column, the `key="quoted \"value\""` quoting, the multi-line `  key=` / `  │ ` form) | core/lib/logfmt.jq:3-11,31,61-66; pool-image.sh:832-835,864-868 | a charm bump in go.mod alone changes the column or the quoting: the Studio row names "the charm handler" but not this pin (SHARED) |
+| go.mod:7 | `charm.land/log/v2 v2.0.1` (the level column, the `key="quoted \"value\""` quoting, the multi-line `  key=` / `  │ ` form) | core/lib/logfmt.jq:3-11,31,61-66; pool-image.sh:832-835,864-868 | a charm bump in go.mod alone changes the column or the quoting: the Mac row names "the charm handler" but not this pin (SHARED) |
 
-### 1. Log messages Hetzner's own code reads (runner.log, charm text form)
+### 1. Log messages the Linux host's own code reads (runner.log, charm text form)
 
 pool-image.sh's runscaler-check reads records by WORD POSITION with awk (field split on blanks), not by key, so the
 ORDER of a record's attributes is part of the read point (marked "order").
@@ -153,7 +157,7 @@ ORDER of a record's attributes is part of the read point (marked "order").
 | upstream file | literal | ours | if it changes |
 |---|---|---|---|
 | internal/controller/controller.go:747-767 (logRemoved) | `Runner removed` INFO, order: `name` FIRST (f[3]), then the first `reason=` word, `jobId=` RIGHT AFTER `reason=` (attrs name instanceID reason [jobId repo workflowRunId job [result]]) | pool-image.sh:842-849 (removal(), accepted(), jobid()), :870-896 (THE START RULE, the cut records) | removals, cuts and start failures miscounted; the way back given or withheld wrongly |
-| internal/controller/state.go:24-29 | reasons `scaled-down` and `drain` (accepted: GitHub took the DELETE); `exited`, `readiness-failed` (no jobId = a start failure); `job-completed` (closes a set's start failures). Not read: `shutdown` (:28) | pool-image.sh:848 (accepted()), :892-896 | "the fix works" / the way back answer wrong; `drain` is NOT in the Studio's reason row |
+| internal/controller/state.go:24-29 | reasons `scaled-down` and `drain` (accepted: GitHub took the DELETE); `exited`, `readiness-failed` (no jobId = a start failure); `job-completed` (closes a set's start failures). Not read: `shutdown` (:28) | pool-image.sh:848 (accepted()), :892-896 | "the fix works" / the way back answer wrong; `drain` is NOT in the Mac half's reason row |
 | internal/controller/controller.go:317-321 (removeClaimedInstance) | `Failed to remove runner, will retry` ERROR, order: `name` FIRST (f[7] after the 6 message words), then `retryIn`, then `error` | pool-image.sh:901-904 | removal errors keyed to the wrong runner; "over an hour" open errors missed |
 | internal/controller/controller.go:356 (deregister) | the error `deregister runner %s: %w`, as `error="deregister runner NAME: …"` on the record's line, or charm's multi-line form `  error=` then `  │ deregister runner NAME: …` | pool-image.sh:864-868, :903 | deregister errors read as 0: the closed-error way back never fires |
 | internal/controller/controller.go:341 | `cannot safely deregister runner with unknown ID` (NOT a deregister error; counted as a removal error only) | pool-image.sh:901-904 (any error text) | none today; a rename into `deregister runner …` would count it as a GitHub refusal |
@@ -184,15 +188,15 @@ ORDER of a record's attributes is part of the read point (marked "order").
 
 ### 3. `runner validate` (stdout text, exit code)
 
-Hetzner's copy is linux-docker/bin/validate-class (bash); the Studio's row covers api_re, config_re and `All checks
-passed.` (SHARED). Hetzner-only:
+The Linux host's copy is linux-docker/bin/validate-class (bash); the Mac row covers api_re, config_re and `All checks
+passed.` (SHARED). Linux-only:
 
 | upstream file | literal | ours | if it changes |
 |---|---|---|---|
 | cmd/runner/cmd_validate.go:75, :81, :90, :94 | `  ✗ Docker client for %s: %s`, `  ✗ Docker connectivity at %s: %s`, `  ✗ Docker at %s: %s` (the API version check), `  ✓ Docker is reachable at %s` | validate-class:26-29 (a first ✗ of these = UNKNOWN: they test the host) | a host fault reads NON-API (the window stops) or API-ONLY (it tries again) |
 | cmd/runner/cmd_validate.go:34-145 (the order) | config checks, then Docker ping + API version, then the GitHub API, then only with `--preflight` image pulls (`Bool("preflight", false`, :31; we never pass it) | the "three API-ONLY = PASS" rule (pool-image.sh unattended VALIDATE TRIES; 03-runscaler.sh:497 exit 4) | a check added after the API line is skipped by API-ONLY = PASS |
 | cmd/runner/main.go:834, :844, :822 | `invalid global capacity: %w`, `scaleset[%d] %q duplicates scaleset[%d] name; …`, `scaleset[%d] %q: %w` (printed as `  ✗ %s`, cmd_validate.go:172) | validate-class:45-47 (NON-API) | a config fault reads UNKNOWN |
-| cmd/runner/tart_guests.go:67, :70, :120 | `combined min-runners of macOS `, `combined tart pool-size of macOS ` (NON-API), `  - scaleset[%d] %q Tart guest: ` (undetected: UNKNOWN on RC 0) | validate-class:48-51 (Docker sets never print them) | none on Hetzner (shared fixtures) |
+| cmd/runner/tart_guests.go:67, :70, :120 | `combined min-runners of macOS `, `combined tart pool-size of macOS ` (NON-API), `  - scaleset[%d] %q Tart guest: ` (undetected: UNKNOWN on RC 0) | validate-class:48-51 (Docker sets never print them) | none on the Linux host (shared fixtures) |
 | internal/config/config.go:670, cmd/runner/cmd_validate.go:160 | `log-level must be debug, info, warn, or error`, printed `  ✗ global config: …` (NON-API), checked before any Docker or GitHub call | 03-runscaler.sh:482-486 (the strict validate's CONTROL: `log-level = "liveapp-bogus"` must be NON-API and say `log-level must be`) | 03 real/stage refuse every render: "control … proves nothing" |
 | internal/config/config.go:675 | `log-format must be text or json` | runner-facts.sh:322-324 (refuses any log-format but "text": no facts) | |
 | cmd/runner/cmd_validate.go:76-91, :143, cmd/runner/main.go (cobra) | exit 1 with `validation failed` after a ✗ line; exit 0 after `\nAll checks passed.`; validate takes NO lock (no runnerlock.Acquire in cmd_validate.go) | validate-class:61-67; 03-runscaler.sh:28 (validate with the pool running), runner-start:31-32,184 (no lock check for validate) | a validate that took the lock would fail while the pool runs: every switch UNKNOWN |
@@ -236,8 +240,8 @@ passed.` (SHARED). Hetzner-only:
 
 ### Not found upstream (our literal has no match at v0.22.1 in the named file)
 
-- `  ✗ scale set collection: ` — linux-docker/bin/validate-class:45 (config_re; also the Studio's row). Present at v0.12.0 (cmd/runner/cmd_validate.go:59), gone at v0.22.1 (0 hits in the whole tree). Kept for the way back (v0.12.0); harmless.
-- v0.12.0's update notice ` … run 'runner update' to upgrade` — pool-image.sh:808 (upd's first alternative). At v0.12.0 cmd/runner/main.go:546 (`A newer version of runner is available — run 'runner update' to upgrade`), 0 hits at v0.22.1. Kept for the way back; text only.
-- `Runner exited before job completion; removing stale capacity` — core/lib/logfmt.jq:39 (SHARED, already in the Studio file as a dead entry). v0.22.1 has `…; scheduling cleanup` (controller.go:604).
+- `  ✗ scale set collection: ` — linux-docker/bin/validate-class:45 (config_re; also the Mac row). Present at v0.12.0 (cmd/runner/cmd_validate.go:59), gone at v0.22.1 (0 hits in the whole tree). It was kept for the way back to v0.12.0, which no release from v0.2.2-rc.3 on offers: dead, and harmless.
+- v0.12.0's update notice ` … run 'runner update' to upgrade` — pool-image.sh:808 (upd's first alternative). At v0.12.0 cmd/runner/main.go:546 (`A newer version of runner is available — run 'runner update' to upgrade`), 0 hits at v0.22.1. Dead for the same reason; text only.
+- `Runner exited before job completion; removing stale capacity` — core/lib/logfmt.jq:39 (SHARED, already in the Mac half as a dead entry). v0.22.1 has `…; scheduling cleanup` (controller.go:604).
 - `migrate --user` (v0.12.0's service `fix=`) — pool-image.sh comments and README.md:212 only, as text; 0 hits at v0.22.1. No code reads it.
 - `API 1.49+` (an older note's quote) — not a literal upstream: image_preflight.go:30 formats `(API %s+)` with `minDockerAPIVersion = "1.49"` (:23). Our code reads only the `  ✗ Docker at ` prefix, which is found (cmd_validate.go:90).

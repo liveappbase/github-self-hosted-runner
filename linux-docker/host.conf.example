@@ -4,7 +4,9 @@
 # key twice, or lacks a key that script needs. A value is one word of letters, digits and . _ : / - (no spaces, no
 # quotes). Lines that start with # are comments.
 
-# The host's public IPv4 address. 02-d1.sh checks that a runner container cannot reach it on the registry port.
+# The IPv4 address on which this host's own sshd answers when you connect from the host itself: a rented server's public
+# address; behind a home or office router, the host's LAN address (never the router's). 02-d1.sh checks that a runner
+# container cannot reach it on the registry port.
 HOST_IP=203.0.113.10
 # A TCP port that answers on HOST_IP (sshd): 02-d1.sh's reach test needs one open port as its control.
 SSH_PORT=22
@@ -20,7 +22,9 @@ REGISTRY_PORT=27500
 RS_HEALTH_PORT=27080
 # The runner image's name in the local registry.
 IMAGE_NAME=linux-runner
-# The runner version (actions/runner, N.N.N) a FULL 02-d1.sh run builds: a fresh host's first image. A runner release
+# Set this to the newest version on https://github.com/actions/runner/releases (the value below is only an example, and
+# GitHub stops serving old versions). The runner version (actions/runner, N.N.N) a FULL 02-d1.sh run builds: a fresh
+# host's first image. A runner release
 # does not change it: `02-d1.sh build VERSION`, then `pool-image.sh up VERSION` (linux-docker/README.md, "A new runner
 # release").
 RUNNER_VERSION=2.338.2
@@ -47,12 +51,14 @@ SMALL_LABEL=linux-ci-small
 #EXTRA1_SET=linux-ci-pool
 #EXTRA1_LABEL=linux-ci-pool
 # OPTIONAL (03-runscaler.sh, THE DOCKER SET): EXTRA<n>_DOCKER=yes gives that extra set's jobs a daemon of their own;
-# it needs EXTRA<n>_DIND_DIGEST (the daemon image's digest) and EXTRA<n>_DIND_CAPS (CAP:CAP... or privileged), and
+# it needs EXTRA<n>_DIND_DIGEST (the digest of Docker Hub's docker:29.9.0-dind; the README says how to read it) and EXTRA<n>_DIND_CAPS (CAP:CAP... or privileged), and
 # pool.env's EXTRA<n>_DIND_CPU, EXTRA<n>_DIND_MEMORY and EXTRA<n>_DIND_PIDS. With a list, the daemon gets only these
 # capabilities: the list below is the narrowest measured for docker:29.9.0-dind (README, "A Docker set's daemon").
 #EXTRA1_DOCKER=yes
 #EXTRA1_DIND_DIGEST=sha256:<64 hex>
 #EXTRA1_DIND_CAPS=CHOWN:DAC_OVERRIDE:FSETID:FOWNER:MKNOD:NET_RAW:SETGID:SETUID:SETFCAP:SETPCAP:NET_BIND_SERVICE:SYS_CHROOT:KILL:AUDIT_WRITE:SYS_ADMIN:NET_ADMIN
+# DO NOT SET the three keys below at install: the README's "dvitest on a host with no Docker set" adds them later, and
+# refuses a host config that has them already.
 # OPTIONAL (03-runscaler.sh, THE SLOTS): on or off renders runscaler's [slots] (the dvitest share); no line: none.
 #DVITEST=off
 # OPTIONAL (bin/budget-check, setup/d81-root): the MiB kept for the host beyond every slot (budget-check: concurrent x

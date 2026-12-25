@@ -1,6 +1,11 @@
 # The decision core
 
-The runner-image updater's decisions, as jq programs: ONE copy for both hosts (the Studio's zsh glue and the Linux
+For people who change this repository. You do not need this page to install, run or update a host.
+
+Two names in this page and in the code are fixed values, not machines of yours: `studio` means the Mac host type, and
+`hz` means the Linux host type.
+
+The runner-image updater's decisions, as jq programs: ONE copy for both hosts (the Mac host's zsh glue and the Linux
 host's bash glue call the same files). A program reads facts and prints one verdict. It does no I/O beyond its
 inputs: no clock (the glue passes `now`), no file, no network. The glue measures, asks the core, journals, acts.
 
@@ -12,7 +17,7 @@ inputs: no clock (the glue passes `now`), no file, no network. The glue measures
 | `status.jq` | the STOP table: each STOP's line, next step and properties; the evidence lines |
 | `lib/logfmt.jq` | runscaler's log text (charm log v2, text format) into records; shared by the programs |
 | `lib/core.jq` | the formats, the state's shape, provenance and the time format; shared |
-| `lib/stops.jq` | the STOP table (PLAN D7), ONE copy: status.jq prints its properties, keep.jq reads it, and so does the Studio's DUE (`bin/runner-updater-release`, rl_stop) |
+| `lib/stops.jq` | the STOP table (PLAN D7), ONE copy: status.jq prints its properties, keep.jq reads it, and so does the Mac host's DUE (`bin/runner-updater-release`, rl_stop) |
 
 The jq builds they are tested with: [TESTED_JQ](TESTED_JQ). The glue refuses new work under another jq ("untested
 jq", a STOP).
@@ -54,7 +59,7 @@ returned unchanged, rc 0.
 ```
 {
   "format": 1,
-  "host": "studio" | "hz",
+  "host": "studio" | "hz",              studio: the Mac host; hz: the Linux host
   "sets": ["SET", ...],                 every set of the config runscaler runs (IDLE covers them all); idle.jq:
                                         missing, empty or not a list of names is rc != 0
   "proc": {"before": {"pid": N, "start": EPOCH} | null,
@@ -77,7 +82,7 @@ returned unchanged, rc 0.
                                         restart (a switch, a rollback, a RECOVER), else null or absent. Not null and
                                         not two process reads and a position: rc != 0 on every program
   "config": {"installed": EPOCH, "lines": {"SET": "IMAGE", ...}},
-                                        the config installed now and its install time (Studio: its mtime; the
+                                        the config installed now and its install time (Mac host: its mtime; the
                                         Linux host: the later of config.toml's mtime and the journaled `renamed`
                                         epoch of the newest closed window whose target sha is config.toml's sha)
   "families": {"FAMILY": {"provider": "tart" | "docker", "sets": ["SET", ...],
@@ -267,7 +272,7 @@ closed that version's candidate, and a newer release proceeds alone past them. K
 accepts while r1's `pending` stands in the open window (three counted failures, not all settled, the held record
 counted as one when it may be): `observe` until they settle. What in r1's evidence of the candidate's window bars the
 accept (R1's verdict, r1's own STOP, that `pending`) is ONE predicate, `lib/core.jq`'s `r1_bar`: keep.jq reads it, and
-so does the Studio glue's `retry`, whose accept on JOBS FAIL ON THE NEW IMAGE (a person's call) must hold where KEEP's
+so does the Mac host glue's `retry`, whose accept on JOBS FAIL ON THE NEW IMAGE (a person's call) must hold where KEEP's
 would. A closed window's `pending` bars nothing: a closed window reads no log, and the window that opens again starts
 its sets from zero.
 

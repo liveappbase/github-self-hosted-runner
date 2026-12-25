@@ -323,11 +323,12 @@ class TestTheHandStepsText(unittest.TestCase):
 
     STARTS = ('No run holds the updater lock', 'Leave the record as it is', 'CI ALREADY RIGHT', "The window's tools",
               "The window's VMs", 'When `/Users/ci/.config/runner/enabled` exists', 'THE CHOICES',
-              'On the first choice that passes', 'Tell the maintainer')
+              'On the first choice that passes', 'Clear the record (below)')
     # every step reference in the steps, by the step that makes it
     REFS = {1: ['wait as "Update" step 1 says'], 3: ['do steps 4 and 5 only, then step 9'],
             7: ['go to step 8', 'the copy of step 6'], 8: ["go back to step 6's wait", "step 3's `TZ=UTC0 ps` line",
-                                                           "is one of step 5's (a record VM still runs): step 5, then"]}
+                                                           "is one of step 5's (a record VM still runs): step 5, then",
+                                                           'do step 7 again with that file']}
 
     def test_the_first_step_checks_that_no_run_holds_the_updater_lock(self):
         first = readme_steps(HAND)[1]
@@ -339,6 +340,12 @@ class TestTheHandStepsText(unittest.TestCase):
         self.assertEqual(sorted(steps), list(range(1, len(self.STARTS) + 1)))
         for n, start in enumerate(self.STARTS, 1):
             self.assertTrue(steps[n].startswith(start), (n, steps[n][:80]))
+
+    def test_no_step_waits_for_a_maintainer(self):
+        """a host has no maintainer but the person who runs it: with CI down, each step names what that person does"""
+        text = read_text(README)
+        self.assertIn('\n**Clear the record**, after the hand steps, as ci:\n', text)
+        self.assertEqual(re.findall(r'.{0,40}\bthe maintainer\b.{0,20}', text), [])
 
     def test_every_step_reference_names_the_step_it_means(self):
         for n, text in readme_steps(HAND).items():
@@ -426,8 +433,8 @@ class TestTheStartChecksReadOneClock(unittest.TestCase):
 
 class TestTheEnableStepsBranches(unittest.TestCase):
     """review r1 P3-3: step 8 names each branch of a runner-enable refusal, as the DOCS WALK's row 18 has them: the
-    runner lock is not free (back to step 6's wait), a record VM still runs (step 5, then again), any other text (stop:
-    the validated choice stays in place, CI down, the maintainer told at once). When every choice fails, the last one
+    runner lock is not free (back to step 6's wait), a record VM still runs (step 5, then again), any other text (the
+    validated choice stays in place, CI is down: the person fixes what it names and runs runner-enable again). When every choice fails, the last one
     tried did not validate, or did not start. Each refusal step 8 quotes is a text runner-enable prints."""
 
     def test_each_refusal_has_its_branch(self):
@@ -436,8 +443,9 @@ class TestTheEnableStepsBranches(unittest.TestCase):
                       "then runner-enable again.", enable)
         self.assertIn("When it says `a VM outside runscaler is running` and each VM it names is one of step 5's (a record "
                       "VM still runs): step 5, then runner-enable again.", enable)
-        self.assertIn('Any other text (another VM too): stop here, with the validated choice in place and CI down, and '
-                      'tell the maintainer at once.', enable)
+        self.assertIn('Any other text (another VM too): the validated choice stays in place and CI is down. Fix what the '
+                      'text names, then run runner-enable again.', enable)
+        self.assertIn('A refusal is never a reason to try the next choice', enable)
 
     def test_every_choice_fails_says_did_not_validate_or_did_not_start(self):
         enable = readme_steps(HAND)[8]

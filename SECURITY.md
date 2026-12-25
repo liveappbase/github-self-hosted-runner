@@ -4,6 +4,10 @@
 
 Use GitHub's private vulnerability reporting for this repository (Security → Report a vulnerability). Do not open a public issue for a security problem.
 
+## Which host this page is about
+
+**This page is about the Mac host.** The Linux host ([linux-docker](linux-docker/README.md)) is different: its jobs run in containers on a rootless Docker daemon, with a seccomp profile and no-new-privileges, as a host user that holds no secret. **The Linux host has no network wall.** A job there can reach the internet and every address the server can reach, your local network included. The install checks that a job cannot reach the local image registry, and that nothing answers on the gateway of the jobs' own network. It does not check your local network. So put a Linux host on a network where that is acceptable, or block the traffic in your own firewall. "The trust chain of a release" and "Which repositories to serve" below are true for both hosts.
+
 ## The model in one paragraph
 
 **Job code is untrusted.** A job runs as the admin user of a fresh macOS VM, which is deleted after the job. The network wall keeps that VM away from this Mac and your network. The wall protects the host **from jobs**. It does not protect the host from a compromised `ci` user: `ci` can run Tart without the shim and can write the wall stamp itself. The stamp guards against accidents, not against `ci`.
@@ -38,7 +42,7 @@ wall-check does not probe the rest. The IPv6 drop is softnet's code, multicast i
 
 ## The trust chain of a release
 
-- The trust root is **the named human maintainers** of this repository. No bot user and no GitHub App has write access.
+- The trust root is **the people who maintain this repository** (the people with write access to it). No bot user and no GitHub App has write access.
 - A release is immutable: its tag and its five assets (`…tar.gz`, `install-line.txt`, `root-line.txt`, `linux-install-line.txt`, `SHA256SUMS`) cannot change after publishing. Copy the two lines (a Linux host: its one line, `linux-install-line.txt`) **only from the assets of the release you chose** — never from the release notes and never from the Mac. The README's "Check a release" compares them with `SHA256SUMS` and, with gh 2.102.0 or newer, checks them against the release's attestation (`gh release verify`, `gh release verify-asset`).
 - The root line checks the sha256 of its own root-owned copy of `02-wall.sh` before it runs it. A compromised `ci` can change the staged files in ci's home; the root line then refuses, and nothing runs as root.
 
