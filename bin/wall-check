@@ -13,7 +13,7 @@
 #      but lo0 and the vmnet bridges (a bridge* whose members are all vmenet*); a GLOBAL one stops. LAN interface: the
 #      default route's, which must be a hardware port; only ONE hardware port may hold IPv4. LAN address: its one IPv4.
 #      Router: the default route's gateway. mDNS name: LocalHostName + .local, which dns-sd ON THE HOST must resolve to
-#      a host address. X, the home's public IPv4: checkip.amazonaws.com and OpenDNS must agree, and X must be global.
+#      a host address. X, the site's public IPv4: checkip.amazonaws.com and OpenDNS must agree, and X must be global.
 #      Ports probed on X: X_PORTS plus `forwards = …` from WALLCONF (absent: the fixed list only).
 #   3. The shim probes: each name used must be absent from `tart list`. Through the INSTALLED shim, every argv
 #      runscaler never sends gets the shim's exact argv refusal — also in a Latin-1 locale that really widens
@@ -163,7 +163,7 @@ derive() {
 
   X=$(/usr/bin/curl -4s --max-time 10 https://checkip.amazonaws.com 2>/dev/null)
   out=$(/usr/bin/dig -4 +short +time=5 +tries=2 myip.opendns.com @resolver1.opendns.com 2>/dev/null)
-  [[ -n $X && $X == $out ]] || stop "the home's public IPv4 is not confirmed by two sources: checkip.amazonaws.com said '$X', OpenDNS said '$out'"
+  [[ -n $X && $X == $out ]] || stop "the site's public IPv4 is not confirmed by two sources: checkip.amazonaws.com said '$X', OpenDNS said '$out'"
   classify $X || stop "the public IPv4 '$X' is not an IPv4 address"
   [[ $REPLY == global ]] || stop "the public IPv4 $X is not a global address"
   say "derive   public IPv4: $X  (checkip.amazonaws.com and OpenDNS agree)"

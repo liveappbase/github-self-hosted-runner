@@ -134,7 +134,7 @@ wall-check names what failed. The most common STOPs:
 - `default route is not a hardware port (a VPN?)` — turn the VPN off on this Mac.
 - `the wall does not cover a public address on the host` — this Mac has a global address; it must sit behind a NAT router.
 - `host-side mDNS control: …` — the Mac does not resolve its own `.local` name; check System Settings → General → Sharing → Local hostname.
-- `the home's public IPv4 is not confirmed by two sources` — outbound DNS to OpenDNS or HTTPS to checkip.amazonaws.com is blocked, or they disagree (a VPN, a proxy).
+- `the site's public IPv4 is not confirmed by two sources` — outbound DNS to OpenDNS or HTTPS to checkip.amazonaws.com is blocked, or they disagree (a VPN, a proxy).
 - `no control port: turn on Remote Login or Screen Sharing` — the control VM must reach this Mac on 22 or 5900, else a "blocked" proves nothing.
 - `the walled VM reached …` — **the wall does not hold.** The stamp is deleted, so the shim refuses every job. Keep the agent disabled and find out why before anything else.
 - `… does not parse` (wall.conf) — fix `/Users/ci/.config/runner/wall.conf` (one line `forwards = PORT, PORT, …`).

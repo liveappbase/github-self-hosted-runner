@@ -24,7 +24,7 @@ Why the host is built the way it is. The code headers point at the sections belo
 
 softnet is the only network attachment of a VM started with `--net-softnet…`: Tart hands the VM a socket to the softnet process, so every packet passes softnet's code. Each VM gets its own random private /29 network (vmnet shared mode, NAT to the host's network port). Only the VM's DHCP-assigned address may send. For every flow the VM starts, softnet decides by destination only: global addresses plus the VM's gateway, minus the block list. Blocking an address blocks every protocol and port on it. IPv6 and other packet types are dropped. Without root, softnet refuses to start and Tart stops the VM.
 
-The block list is `@host,224.0.0.0/4`: the host (which also is the VM's gateway) and multicast. Private destinations are not admitted at all. A global destination — including the home's own public address — is admitted and NATed to the host's address: the host's reach of its public address is the VM's reach. That hairpin is the router's to close ([../SECURITY.md](../SECURITY.md)).
+The block list is `@host,224.0.0.0/4`: the host (which also is the VM's gateway) and multicast. Private destinations are not admitted at all. A global destination — including the site's own public address — is admitted and NATed to the host's address: the host's reach of its public address is the VM's reach. That hairpin is the router's to close ([../SECURITY.md](../SECURITY.md)).
 
 ## The root files
 

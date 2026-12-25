@@ -1087,7 +1087,7 @@ def unknown_line(sec, name, what='started', set_=MAIN):   # controller.go:169 (s
 
 
 def race(t0, name, first=False, set_=MAIN):
-    """hz-cut.log:55-59 and :110-114, the Linux host's own race: a runner started, then removed `reason=exited` with no
+    """docker-cut.log:55-59 and :110-114, the Linux host's own race: a runner started, then removed `reason=exited` with no
     jobId, and its `Job started|completed for unknown runner` lines 13 s later (or, FIRST, 5 s before the removal:
     runscaler logs the removal after RemoveInstance): the runner ran a job."""
     out = v12(t0, 'INFO', 'Runner started name=%s instanceID=%s startupTime=845.855254ms' % (name, IID[1]), set_)
@@ -1159,7 +1159,7 @@ class V022(unittest.TestCase):
         self.assertRegex(a, r'^ANSWER not measured yet: ')
 
     def test_the_pairing(self):
-        """F-2 (codex r3 F2, opus r3 F1, measured by opus on hz-cut.log's shape): two races 2 h apart, then a scale-down:
+        """F-2 (codex r3 F2, opus r3 F1, measured by opus on docker-cut.log's shape): two races 2 h apart, then a scale-down:
         each removal taken back by its runner's unknown-runner lines (13 s after it, or 5 s before it): the fix works.
         The controls: the same with the lines naming another runner (they take nothing back): the way back; and a
         removal that names its job closes the set's start failures as a job-completed does."""
