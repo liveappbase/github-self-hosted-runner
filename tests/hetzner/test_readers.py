@@ -226,7 +226,7 @@ class Validate(unittest.TestCase):
 # - a start failure: internal/controller/controller.go:254 (:248) `Failed to start runner, will retry` error=, the docker
 #   provider's internal/provider/docker.go:162 (both) around Docker's own text (test_updater.failed's);
 # - a job's removal: logRemoved, controller.go:717-734 (:656-673): name instanceID reason jobId repo workflowRunId job
-#   result (tests/core/fixtures/hz-cut.log's line 42, its set renamed);
+#   result (tests/core/fixtures/docker-cut.log's line 42, its set renamed);
 # - the disk guard's WARN: internal/diskguard/guard.go:215 (both), warnShortfall: path free_bytes target_bytes
 #   shortfall_bytes, by the process logger, so with no set prefix (cmd/runner/main.go's runManager);
 # - a scale-up: controller.go:236 (:230) currentCount desiredCount.

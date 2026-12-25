@@ -136,7 +136,7 @@
 #       removals `exited`: controller.go:585-604, state.go:184-200); such a removal is TAKEN BACK (no start failure)
 #       when a `Job started|completed for unknown runner (already removed?) runnerName=` of its runner comes less than
 #       110 s (core/r1.jq's SETTLE - ORDER, the same bound) before or after it (the runner ran a job: the race
-#       hz-cut.log shows). A start failure is OPEN until a later record of its SET shows a runner that served or held a
+#       docker-cut.log shows). A start failure is OPEN until a later record of its SET shows a runner that served or held a
 #       job: a `Runner removed reason=job-completed`, a removal that names a `jobId=`, or a `keeping it`; one set's job
 #       closes only that set's. A RESTART AFTER THE STEP (the H2 plan's r5; H3 M-C with F-4): THE STEP'S STAMP of the
 #       running binary names the log time T of the first `Starting scale sets` record of the process the step started;

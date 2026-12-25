@@ -11,8 +11,8 @@ import unittest
 
 from tests.core.corejq import charm, fixture, ok, run, to_v012
 
-# hz-cut.log:3, a line of a Docker pull (another program's line in runscaler's log), here with no newline
-PULL_LINE = fixture('hz-cut.log').split('\n')[2]
+# docker-cut.log:3, a line of a Docker pull (another program's line in runscaler's log), here with no newline
+PULL_LINE = fixture('docker-cut.log').split('\n')[2]
 NOW = 1793530800                                   # 2026-11-01 11:00:00 UTC (the glue's clock)
 P = {'pid': 4242, 'start': 1793520000}             # runscaler, started 08:00:00 UTC
 Q = {'pid': 5151, 'start': 1793525000}             # a later runscaler (09:23:20 UTC)
@@ -285,10 +285,10 @@ class SameSecond(unittest.TestCase):
 
 
 def real_seq():
-    """hz-cut.log:55-59, the Linux host's real text: a runner started, its exited WARN, `Runner removed reason=exited`
+    """docker-cut.log:55-59, the Linux host's real text: a runner started, its exited WARN, `Runner removed reason=exited`
     with no jobId, then `Job started|completed for unknown runner (already removed?) runnerName=` it, 13 s later: the
     runner ran a job (PLAN D6 AMENDMENT, S2-CHECKLIST)."""
-    seq = fixture('hz-cut.log').split('\n')[54:59]
+    seq = fixture('docker-cut.log').split('\n')[54:59]
     assert 'Runner started name=runner-58c119b8' in seq[0] and 'reason=exited' in seq[2], seq
     assert 'Job started for unknown runner' in seq[3] and 'Job completed for unknown runner' in seq[4], seq
     return seq
@@ -826,7 +826,7 @@ R = {'pid': 6161, 'start': 1793526000}             # a third runscaler
 
 
 def qstart(sec):
-    """Q's first records (the Linux host's real shape, hz-cut.log:83-91)."""
+    """Q's first records (the Linux host's real shape, docker-cut.log:83-91)."""
     return charm(t(sec), 'INFO', None, 'Starting scale sets', [('count', 2), ('concurrent', 3)])
 
 
@@ -916,7 +916,7 @@ class OwnRestart(unittest.TestCase):
         self.assertEqual(out['families']['fy']['verdict'], 'none')
 
     def test_host_wide_a_family_in_progress_keeps_counts_clock_and_pending(self):
-        # liveapp-6c: the Studio's ONE runscaler. fy switches; fx has a success, two failures read and a third in P's
+        # a Mac host's ONE runscaler. fy switches; fx has a success, two failures read and a third in P's
         # tail, not settled at `stopped`: fx keeps its counts, its KEEP clock and its pending run, then R1 comes
         r = Run(self, self.fams)
         since = r.now
@@ -971,7 +971,7 @@ class OwnRestart(unittest.TestCase):
         self.assertEqual(fx1['gaps'], 1)
 
     def test_rotation_stopped_on_the_rotated_file(self):
-        # liveapp-6c: Q's first write rotates runner.log, so `stopped` is on the boundary's file (now runner.log.1) and
+        # Q's first write rotates runner.log, so `stopped` is on the boundary's file (now runner.log.1) and
         # `position` on the new one; the glue read across the rotation (continuous)
         r, fx0 = self.before()
         p_tail, q_text = failed(50, OTHER), qstart(60) + scaling(70, 'mac-b')

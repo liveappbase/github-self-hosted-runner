@@ -46,7 +46,7 @@ def healthy(base, set_):
 
 
 def amendment(base, set_):
-    """Docker: every 60 s the real exited / unknown-runner pair (hz-cut.log:55-59's shape), and a job completed."""
+    """Docker: every 60 s the real exited / unknown-runner pair (docker-cut.log:55-59's shape), and a job completed."""
     out = []
     for i in range(0, 600, 60):
         n = 'runner-%08x' % (base + i)

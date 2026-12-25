@@ -224,7 +224,7 @@ class TheCheck(unittest.TestCase):
                 self.assertIn('usage', r.stderr)
 
 
-class TheStudiosRule(unittest.TestCase):
+class TheMacCopysRule(unittest.TestCase):
     def test_both_copies_give_every_fixture_the_same_verdict(self):
         """R-4's AGREEMENT cell: apt-key-pinned.sh and bin/linux-image-build's key_pinned on the same fixtures, with
         the same pin, give each fixture its verdict (VERDICTS). The zsh copy runs where /bin/zsh exists."""

@@ -1,5 +1,5 @@
 """core/lib/logfmt.jq, the log tokenizer every core program shares: runscaler's text records (charm log v2) from REAL
-log cuts. fixtures/hz-cut.log: lines of the Linux Docker host's runner.log (2026-10-22..30) and fixtures/studio-cut.log:
+log cuts. fixtures/docker-cut.log: lines of the Linux Docker host's runner.log (2026-10-22..30) and fixtures/studio-cut.log:
 lines of the Studio's runscaler.log (2026-10-24..26), every host value replaced by a neutral one (set names, the
 organization, the registry, ids, the address). Pinned: a record per header line, the other programs' lines (a Docker
 pull) are no record, the set prefix, exact messages, quoted values unescaped, multi-line values joined, and the last
@@ -14,8 +14,8 @@ import unittest
 
 from tests.core.corejq import CORE, charm, fixture, jq, tmpdir, to_v012
 
-# hz-cut.log:3, a line of a Docker pull (another program's line in runscaler's log), here with no newline
-PULL_LINE = fixture('hz-cut.log').split('\n')[2]
+# docker-cut.log:3, a line of a Docker pull (another program's line in runscaler's log), here with no newline
+PULL_LINE = fixture('docker-cut.log').split('\n')[2]
 HEADER = re.compile(r'^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} (DEBU|INFO|WARN|ERRO|FATA) ')
 
 
@@ -47,8 +47,8 @@ def toks(test, texts, final=False):
 
 
 class RealCuts(unittest.TestCase):
-    def test_hz_cut_one_record_per_header_and_docker_lines_are_none(self):
-        text = fixture('hz-cut.log')
+    def test_docker_cut_one_record_per_header_and_docker_lines_are_none(self):
+        text = fixture('docker-cut.log')
         out = tok(self, text, final=True)
         headers = [l for l in text.split('\n') if HEADER.match(l)]
         self.assertEqual(len(out['records']), len(headers))
@@ -60,7 +60,7 @@ class RealCuts(unittest.TestCase):
         self.assertEqual(held['carry'], out['records'][-1]['text'] + '\n')
 
     def test_global_record_has_no_set_and_its_quoted_value_is_unquoted(self):
-        r = tok(self, fixture('hz-cut.log'), final=True)['records'][0]
+        r = tok(self, fixture('docker-cut.log'), final=True)['records'][0]
         self.assertIsNone(r['set'])
         self.assertEqual(r['t'], '2026-10-22 15:35:22')
         self.assertEqual(r['lvl'], 'INFO')
@@ -70,7 +70,7 @@ class RealCuts(unittest.TestCase):
         self.assertEqual(r['attrs']['action'], 'runner service uninstall, then runner service install')
 
     def test_set_record_runner_removed_with_job_and_result(self):
-        rs = [r for r in tok(self, fixture('hz-cut.log'), final=True)['records']
+        rs = [r for r in tok(self, fixture('docker-cut.log'), final=True)['records']
               if r['msg'] == 'Runner removed' and r['attrs'].get('result') == 'failed']
         self.assertTrue(rs)
         r = rs[0]
@@ -80,14 +80,14 @@ class RealCuts(unittest.TestCase):
         self.assertRegex(r['attrs']['job'], r'^build \([0-9a-f]{4}\)$')
 
     def test_escaped_quotes_inside_a_quoted_value(self):
-        rs = [r for r in tok(self, fixture('hz-cut.log'), final=True)['records'] if r['msg'] == 'request failed']
+        rs = [r for r in tok(self, fixture('docker-cut.log'), final=True)['records'] if r['msg'] == 'request failed']
         self.assertTrue(rs)
         self.assertTrue(rs[0]['attrs']['error'].startswith('Get "https://broker.actions.githubusercontent.com/'))
         self.assertTrue(rs[0]['attrs']['error'].endswith('": context canceled'))
         self.assertEqual(rs[0]['attrs']['method'], 'GET')
 
     def test_exited_without_job(self):
-        rs = [r for r in tok(self, fixture('hz-cut.log'), final=True)['records']
+        rs = [r for r in tok(self, fixture('docker-cut.log'), final=True)['records']
               if r['msg'] == 'Runner removed' and r['attrs'].get('reason') == 'exited']
         self.assertTrue(any('jobId' not in r['attrs'] for r in rs))
         self.assertTrue(any('jobId' in r['attrs'] for r in rs))
@@ -364,7 +364,7 @@ class LevelColumns(unittest.TestCase):
              'attrs': {'address': '127.0.0.1', 'port': '8080'}, 'partial': None}])
 
     def test_the_real_cuts_read_the_same_in_the_v012_column(self):
-        for name in ('hz-cut.log', 'studio-cut.log'):
+        for name in ('docker-cut.log', 'studio-cut.log'):
             text = fixture(name)
             for final in (False, True):
                 with self.subTest(name=name, final=final):
