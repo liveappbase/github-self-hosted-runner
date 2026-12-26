@@ -6,6 +6,7 @@ hold no /Users/ci string except those the test names, so a missed rewrite fails 
 path. Stub programs are small zsh scripts the test writes.
 """
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -76,18 +77,29 @@ def lines(path):
 
 # ---- golden-emudhra
 
-GUEST_START = "GUEST=$(cat <<'EOS'\n"
-GUEST_END = '\nEOS\n)\n'
+GUEST_OPEN = re.compile(r"^[ \t]*GUEST=\$\(cat <<'(\w+)'\n", re.M)   # quoted: nothing in it expands on the host
 GUEST_W = '/private/tmp/golden-emudhra.T3st'   # the guest work folder the stub tart's mktemp prints (never touched)
 RUNNER_SHA = '25a065af409ffa317ab4d5a3b614dd15fc9c40f2172bc1b35a1b1258e919a388'
+
+
+def guest_span(text):
+    """(start, end) of the guest part in golden-emudhra's TEXT. The heredoc's word is read from its opener; as in the
+    shell, the first line that is only that word ends the part, and the `)` of `$(cat …)` must follow it."""
+    opens = list(GUEST_OPEN.finditer(text))
+    if len(opens) != 1:
+        raise AssertionError('golden-emudhra opens its guest part %d times, not once' % len(opens))
+    word, start = opens[0].group(1), opens[0].end()
+    end = text.index('\n%s\n' % word, start - 1)
+    if not text.startswith(')\n', end + len(word) + 2):
+        raise AssertionError('a line that is only %s ends the guest part early' % word)
+    return start, end
 
 
 def guest_text(tc):
     """The guest part of bin/golden-emudhra (the text between its two markers)."""
     text = read(os.path.join(REPO, 'bin', 'golden-emudhra'))
-    tc.assertEqual(text.count(GUEST_START), 1)
-    start = text.index(GUEST_START) + len(GUEST_START)
-    return text[start:text.index(GUEST_END, start)]
+    start, end = guest_span(text)
+    return text[start:end]
 
 
 EXCLUDED_LINE = 'EXCLUDED_SPKI=(@EXCLUDED_SPKI@)'   # the guest part's line the host fills with the data file's keys
