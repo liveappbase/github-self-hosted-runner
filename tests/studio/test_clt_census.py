@@ -8,8 +8,8 @@ dialog instead of running. SHIMS is the list on the build Mac, by this command (
 
 THE SCOPE: every file that runs on the host: bin/*, install, setup/*.sh. Both spellings are a call: the absolute path
 (/usr/bin/git) anywhere in code, and a bare name (git) where a command starts. Comments and quoted text are not code
-(a `$(...)` inside double quotes is). The one exception is golden-emudhra's GUEST block (from `GUEST=$(cat <<'EOS'` to
-its end marker): it runs in the VM's guest, never on the host. What opened the dialog on the Studio on 2026-10-25 is
+(a `$(...)` inside double quotes is). The one exception is golden-emudhra's GUEST block (support_emudhra's
+guest_span): it runs in the VM's guest, never on the host. What opened the dialog on the Studio on 2026-10-25 is
 not known; this census finds nothing today, and keeps it so.
 """
 import os
@@ -17,6 +17,7 @@ import re
 import unittest
 
 from tests.studio.support import REPO
+from tests.studio.support_emudhra import guest_span
 
 SHIMS = (
     'actool', 'agvtool', 'ar', 'as', 'asa', 'atos', 'bison', 'bm4', 'c++', 'c++filt', 'c89', 'c99', 'cc', 'clang',
@@ -30,8 +31,6 @@ SHIMS = (
     'SetFile', 'size', 'sourcekit-lsp', 'SplitForks', 'stapler', 'stringdups', 'strings', 'strip', 'swift', 'swiftc',
     'symbols', 'unifdef', 'unifdefall', 'vmmap', 'vtool', 'xcdebug', 'xcode-select', 'xcodebuild', 'xcrun',
     'xcscontrol', 'xcsdiagnose', 'xctrace', 'xed', 'xml2man', 'yacc')
-GUEST_START = "GUEST=$(cat <<'EOS'\n"
-GUEST_END = '\nEOS\n'
 NAME = '(%s)' % '|'.join(re.escape(n) for n in sorted(SHIMS, key=len, reverse=True))
 ABSOLUTE = re.compile(r'(?<![\w/.+-])/usr/bin/%s(?![\w.+-])' % NAME)
 # where a command starts: the line's start, after ; & | ( { $( ` !, after a keyword that takes a command, after env and
@@ -140,8 +139,7 @@ def without_guest(rel, text):
     """golden-emudhra's text with its GUEST block blanked (newlines kept); every other file as it is"""
     if os.path.basename(rel) != 'golden-emudhra':
         return text
-    a = text.index(GUEST_START)
-    b = text.index(GUEST_END, a) + 1
+    a, b = guest_span(text)
     return text[:a] + re.sub(r'[^\n]', ' ', text[a:b]) + text[b:]
 
 
@@ -177,8 +175,8 @@ class TestCensus(unittest.TestCase):
 
     def test_the_guest_block_is_there_and_names_shims(self):
         text = read('bin/golden-emudhra')
-        self.assertEqual(text.count(GUEST_START), 1)
-        guest = text[text.index(GUEST_START):text.index(GUEST_END, text.index(GUEST_START))]
+        a, b = guest_span(text)
+        guest = text[a:b]
         self.assertTrue(calls('guest', guest), 'the GUEST block calls no shim: the exception would be untested')
 
 
@@ -203,7 +201,7 @@ class TestTheCensusFindsACall(unittest.TestCase):
 
     def test_control_the_same_plants_in_the_guest_block_are_not(self):
         text = read('bin/golden-emudhra')
-        at = text.index(GUEST_START) + len(GUEST_START)
+        at = guest_span(text)[0]
         self.assertEqual(calls('bin/golden-emudhra', text[:at] + '\n'.join(self.PLANTS) + '\n' + text[at:]), [])
 
     def test_control_comments_and_quoted_prose_are_not_calls(self):
@@ -211,6 +209,30 @@ class TestTheCensusFindsACall(unittest.TestCase):
                      "say 'size of git'", 'x=1   # strings and size'):
             with self.subTest(line=line):
                 self.assertEqual(calls('bin/x', line + '\n'), [])
+
+
+class TestTheGuestSpan(unittest.TestCase):
+    """The guest part is cut out only when the script opens it once and ends it once."""
+
+    def setUp(self):
+        self.text = read('bin/golden-emudhra')
+        self.start, self.end = guest_span(self.text)
+        self.word = self.text[self.end + 1:self.text.index('\n', self.end + 1)]
+
+    def test_control_the_script_as_it_is(self):
+        self.assertTrue(self.text[:self.start].endswith("GUEST=$(cat <<'%s'\n" % self.word))
+        self.assertTrue(self.text[self.end:].startswith('\n%s\n)\n' % self.word))
+
+    def test_an_early_end_is_refused(self):
+        middle = self.text.index('\n', (self.start + self.end) // 2) + 1
+        for name, at in (('the first line', self.start), ('the middle', middle)):
+            with self.subTest(name), self.assertRaisesRegex(AssertionError, 'early'):
+                guest_span(self.text[:at] + self.word + '\n' + self.text[at:])
+
+    def test_a_second_opener_is_refused(self):
+        for indent in ('', '  '):
+            with self.subTest(indent=indent), self.assertRaisesRegex(AssertionError, '2 times'):
+                guest_span(self.text + indent + "GUEST=$(cat <<'OTHER'\nOTHER\n)\n")
 
 
 if __name__ == '__main__':
