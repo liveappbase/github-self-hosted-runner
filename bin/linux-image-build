@@ -21,10 +21,10 @@ set -u
 export LC_ALL=C
 REAL=/Users/ci/Applications/tart.app/Contents/MacOS/tart
 REALRUN=/Users/ci/bin/real-run
-BASE=ghcr.io/cirruslabs/ubuntu@sha256:3acc11bebedcbcb813fb17dd0a4671a8c2e6baed537f3caa7922e170ed8a04ed  # :24.04 = :latest, 2026-10-25
-RUNNER_URL=https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-linux-arm64-2.338.2.tar.gz
-RUNNER_SHA=670adb2f268fe21dcbb58b3db0e0aa9d5b3bddfe2c651481336e561ff86de945  # release notes + API asset digest agree (#914)
-RUNNER_VERSION=2.338.2
+BASE=ghcr.io/cirruslabs/ubuntu@sha256:aea9de7faa787bb6552026acd4d822b7b42105fef992406b540616f61b9168d9  # :24.04 = :latest, 2026-12-26
+RUNNER_URL=https://github.com/actions/runner/releases/download/v2.339.1/actions-runner-linux-arm64-2.339.1.tar.gz
+RUNNER_SHA=e281e58381a03c67a5f4387b0323ac57c879e24872a46e14570b1ef0690f49d0  # release notes + API asset digest agree
+RUNNER_VERSION=2.339.1
 RDIR=/home/runner/actions-runner   # the runner itself, owned by the job user `runner` (no sudo)
 WRAP=/opt/liveapp-runner           # the Linux set's runner-dir: run.sh here drops to `runner` (the runner refuses root)
 LOCK=/tmp/runner.lock

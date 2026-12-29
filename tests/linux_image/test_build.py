@@ -51,7 +51,7 @@ def rules(git_fpr_out, docker_fpr_out=None):
         ('hostname', 0, 'admin-vm'),
         ('locale -a', 0, 'C\nen_US.utf8\nPOSIX'),
         ('git --version', 0, 'git version 2.51.2'),
-        ('*/config.sh --version', 0, '2.338.2'),
+        ('*/config.sh --version', 0, constant(SCRIPT, 'RUNNER_VERSION')),
         ('sudo -n runuser -u runner -- sudo -n true', 1, ''),
         ('sysctl -n kernel.apparmor_restrict_unprivileged_userns', 0, '1'),
         ('systemctl is-active ssh.service ssh.socket', 3, ''),
