@@ -78,6 +78,11 @@ gexec getent hosts $h > /dev/null && ok "own hostname $h resolves" || no "own ho
 say "cloud-init: $(gexec sh -c 'cloud-init status 2>&1 | head -1')"
 say "ip: $(gexec sh -c "ip -4 -o addr show scope global | awk '{print \$2, \$4}'")"
 
+for u in $UPDATE_UNITS; do   # an update restarts the guest agent's service, and ends the runner in it (linux-image-lib)
+  state=$(gexec systemctl is-enabled $u 2> /dev/null)
+  [[ $state == masked ]] && ok "$u is masked" || no "$u is [$state], want masked: Ubuntu's updates would stop jobs"
+done
+
 # runscaler's own sequence, as the exec user, with a dummy JIT config
 gexec test -x $WRAP/run.sh && ok "test -x $WRAP/run.sh" || no "test -x $WRAP/run.sh"
 gexec sh -c "umask 077; printf %s 'bm90LWEtcmVhbC1qaXQtY29uZmln' > /tmp/jitconfig" || no "write /tmp/jitconfig"

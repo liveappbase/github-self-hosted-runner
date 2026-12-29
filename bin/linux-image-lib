@@ -3,6 +3,7 @@
 # Linux images. zsh, SOURCED, never run: bin/linux-image-build sources it (the name of the images it makes) and so does
 # bin/linux-image-smoke (the names it accepts and the wall's fixed targets). One reader, so the two cannot disagree on
 # what the file says. Design: docs/operations.md ("Building the Linux images").
+# It also holds UPDATE_UNITS, the units linux-image-build masks and linux-image-smoke wants masked: one list.
 #
 # LINUXCONF holds two lines, which the operator writes on the host (this repository holds no host's value):
 #   image = NAME                    the build makes NAME-tart-<yyyymmdd>, and with --docker NAME-docker-tart-<yyyymmdd>;
@@ -16,6 +17,10 @@
 #                      (which must exit) with why. It runs no other command and writes nothing.
 
 LINUXCONF=/Users/ci/.config/runner/linux-image.conf
+# What installs Ubuntu's updates by itself: apt-daily fetches the package lists, apt-daily-upgrade installs from them,
+# each by a timer at a random time after boot. After an update needrestart restarts services that still use an old
+# library. The runner lives in the guest agent's service, so that restart ends the runner in the middle of its job.
+UPDATE_UNITS=(apt-daily.timer apt-daily-upgrade.timer apt-daily.service apt-daily-upgrade.service)
 
 linux_image_conf() {
   local l t ni=0 nt=0
