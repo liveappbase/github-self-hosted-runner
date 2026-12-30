@@ -205,6 +205,9 @@ def build_with(test, args, first):
 
 class GhKey(unittest.TestCase):
     CHECK = 'sh -c gpg --show-keys --with-colons %s*' % KEYRING_GH
+    # the whole line: no other option (trusted=yes would turn apt's signature check off), and the file apt reads
+    SOURCE = ('echo "deb [arch=$(dpkg --print-architecture) signed-by=%s] https://cli.github.com/packages stable main"'
+              ' > /etc/apt/sources.list.d/github-cli.list' % KEYRING_GH)
 
     def test_another_key_or_a_second_one_stops_before_apt_reads_the_repository(self):
         for fprs in ((WRONG_FPR,), (GH_FPR, WRONG_FPR), (WRONG_FPR, GH_FPR), ()):
@@ -228,9 +231,10 @@ class GhKey(unittest.TestCase):
                 self.assertEqual(b.r.returncode, 0, b.r.stdout + b.r.stderr)
                 self.assertEqual(b.sb.vms(), [image])
                 execs = b.sb.execs()
-                src = [i for i, c in enumerate(execs) if 'https://cli.github.com/packages stable main' in c]
+                src = [i for i, c in enumerate(execs) if 'cli.github.com' in c]
                 gh = [i for i, c in enumerate(execs) if re.search(r'apt-get install .* gh( |$)', c)]
                 self.assertEqual((len(src), len(gh)), (1, 1), execs)
+                self.assertTrue(execs[src[0]].endswith(self.SOURCE), execs[src[0]])
                 upd = [i for i, c in enumerate(execs) if 'apt-get update' in c and src[0] < i < gh[0]]
                 self.assertTrue(upd, 'an apt-get update between the source and the install: %r' % execs)
 
@@ -266,6 +270,7 @@ class GhOneRule(unittest.TestCase):
 
 
 KEYRING_GIT = '/etc/apt/keyrings/git-core-ppa.asc'
+KEYSERVER = 'https://keyserver.ubuntu.com/pks/lookup?op=get&options=mr&search=0x'
 KEYRING_DOCKER = '/etc/apt/keyrings/docker.asc'
 FETCHED = re.compile(r'curl [^&]* -o (\S+) ')
 CHECKED = re.compile(r'gpg --show-keys --with-colons (\S+)')
@@ -294,12 +299,12 @@ class KeyringPaths(unittest.TestCase):
         b = Build(self, SCRIPT, colons(pinned(self)))
         r = b.run()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.one_path(b.sb.execs(), 'search=0x' + pinned(self), 'ppa.launchpadcontent.net/git-core/ppa/ubuntu', KEYRING_GIT)
+        self.one_path(b.sb.execs(), KEYSERVER + pinned(self), 'ppa.launchpadcontent.net/git-core/ppa/ubuntu', KEYRING_GIT)
 
     def test_ghs_key_is_one_file(self):
         b = build_with(self, (), [])
         self.assertEqual(b.r.returncode, 0, b.r.stdout + b.r.stderr)
-        self.one_path(b.sb.execs(), 'search=0x' + GH_FPR, 'https://cli.github.com/packages', KEYRING_GH)
+        self.one_path(b.sb.execs(), KEYSERVER + GH_FPR, 'https://cli.github.com/packages', KEYRING_GH)
 
     def test_dockers_key_is_one_file(self):
         b = Build(self, SCRIPT, colons(pinned(self)))
