@@ -83,6 +83,8 @@ for u in $UPDATE_UNITS; do   # an update restarts the guest agent's service, and
   [[ $state == masked ]] && ok "$u is masked" || no "$u is [$state], want masked: Ubuntu's updates would stop jobs"
 done
 
+gh_new_enough "$(gexec gh --version 2> /dev/null)" && ok "gh $GHV" || no "gh [$GHV], want >= $GH_FLOOR"
+
 # runscaler's own sequence, as the exec user, with a dummy JIT config
 gexec test -x $WRAP/run.sh && ok "test -x $WRAP/run.sh" || no "test -x $WRAP/run.sh"
 gexec sh -c "umask 077; printf %s 'bm90LWEtcmVhbC1qaXQtY29uZmln' > /tmp/jitconfig" || no "write /tmp/jitconfig"

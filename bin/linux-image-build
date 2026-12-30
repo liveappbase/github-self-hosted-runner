@@ -13,7 +13,8 @@
 # What it records: U1 (the guest agent answers), U2 (the exec user), U6 (bwrap user namespaces, with the control BEFORE
 # the fix), U8 (the image's size).
 # git comes from git's own PPA (git-core/ppa), whose apt key is checked by its fingerprint (GIT_PPA_KEY_FPR) before apt
-# trusts it, and the git it installs must be >= 2.50.
+# trusts it, and the git it installs must be >= 2.50. gh comes from GitHub's own apt repository (cli.github.com), its key
+# checked the same way (GH_KEY_FPR), and must be at least GH_FLOOR (bin/linux-image-lib).
 # --docker (#621): the same image plus Docker Engine and its compose plugin from Docker's own apt repository (its key
 # checked by fingerprint with the git-core key's rule: every primary key in the file), `runner` in the VM's docker
 # group, named NAME-docker-tart-<yyyymmdd>. A Docker job's root is the throwaway VM's, never the host's.
@@ -33,6 +34,7 @@ LOGDIR=/Users/ci/Library/Logs/mac-runner
 FLOOR_GIB=200
 DISK_GB=40
 DOCKER_KEY_FPR=9DC858229FC7DD38854AE2D88D81803C0EBFCD88   # Docker's apt signing key (docs.docker.com, Ubuntu install)
+GH_KEY_FPR=7F38BBB59D064DBCB3D84D725612B36462313325       # GitHub CLI's apt signing key: the pin of linux-docker/image/Dockerfile
 GIT_PPA_KEY_FPR=F911AB184317630C59970973E363C90F8F1B6217  # git-core/ppa's signing key: Launchpad's API and keyserver.ubuntu.com agree (2026-11-11)
 
 die() { print -r -- "linux-image-build: STOP $*"; exit 1 }
@@ -139,7 +141,14 @@ groot sh -c "install -m 0755 -d /etc/apt/keyrings && curl -fsSL --max-time 120 -
 key_pinned /etc/apt/keyrings/git-core-ppa.asc $GIT_PPA_KEY_FPR "the git-core PPA key"
 groot sh -c '. /etc/os-release && echo "deb [signed-by=/etc/apt/keyrings/git-core-ppa.asc] https://ppa.launchpadcontent.net/git-core/ppa/ubuntu $VERSION_CODENAME main" > /etc/apt/sources.list.d/git-core-ppa.list' \
   || die "writing the git-core PPA's apt source failed"
-groot env DEBIAN_FRONTEND=noninteractive apt-get update -q > /dev/null || die "apt-get update (with the git PPA) failed"
+# gh from GitHub's own repository, as the Linux host's image has it. The key comes from the keyserver, which serves the
+# one pinned key; the keyring cli.github.com publishes holds a second one.
+groot sh -c "curl -fsSL --max-time 120 -o /etc/apt/keyrings/github-cli.asc 'https://keyserver.ubuntu.com/pks/lookup?op=get&options=mr&search=0x$GH_KEY_FPR' && chmod a+r /etc/apt/keyrings/github-cli.asc" \
+  || die "fetching GitHub's gh apt key failed"
+key_pinned /etc/apt/keyrings/github-cli.asc $GH_KEY_FPR "GitHub's gh apt key"
+groot sh -c 'echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/github-cli.asc] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list' \
+  || die "writing GitHub's gh apt source failed"
+groot env DEBIAN_FRONTEND=noninteractive apt-get update -q > /dev/null || die "apt-get update (with the git PPA and GitHub's gh repository) failed"
 groot env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
   ca-certificates curl git jq unzip xz-utils zstd build-essential bubblewrap gh locales python3 procps apparmor > /dev/null \
   || die "apt-get install failed"
@@ -148,6 +157,8 @@ say "packages installed; en_US.UTF-8: $(gexec locale -a | grep -ci '^en_US.utf8$
 gitv="$(gexec git --version | awk '{print $3}')"   # quoted: the CLT census reads X=$(cmd as an assignment before cmd
 [[ $gitv =~ '^2\.([0-9]+)' ]] && (( match[1] >= 50 )) || die "git $gitv in the image: want >= 2.50 (the pool has 2.55)"
 say "git $gitv (from ppa:git-core/ppa)"
+gh_new_enough "$(gexec gh --version)" || die "gh [$GHV] in the image: want >= $GH_FLOOR (GitHub's repository has it; Ubuntu's own is older)"
+say "gh $GHV (from cli.github.com)"
 
 gexec id runner > /dev/null 2>&1 || groot useradd -m -s /bin/bash runner || die "useradd runner failed"
 groot sh -c "curl -fsSL --max-time 600 -o /tmp/runner.tgz $RUNNER_URL && echo '$RUNNER_SHA  /tmp/runner.tgz' | sha256sum -c - > /dev/null && rm -rf $RDIR && mkdir -p $RDIR && tar -xzf /tmp/runner.tgz -C $RDIR && rm -f /tmp/runner.tgz && chown -R runner:runner /home/runner" \
