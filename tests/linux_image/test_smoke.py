@@ -8,6 +8,8 @@ documentation addresses (RFC 5737) and made-up names.
   on a -docker image the container cells call the same list. CONTROL: another conf -> that other list.
 - AutoUpdatesOff: an image whose automatic Ubuntu updates are on (any of their units is not masked) fails, whatever
   the other cells say. CONTROL: all masked -> SMOKE PASS.
+- GhFloor: an image whose gh is below the floor (Ubuntu's own is), or answers no version, fails, whatever the other
+  cells say. CONTROL: a gh at the floor and one above it -> SMOKE PASS.
 - ImageName: an image of the conf's form is smoked; a name outside it is refused before any tart call, as is a run
   with no conf. (That the build's names are the forms the smoke accepts: test_build's ImageNameFromConf.)
 """
@@ -15,7 +17,8 @@ import os
 import re
 import unittest
 
-from tests.linux_image.support import DATE, GW, REPO, UPDATE_UNITS, Sandbox, conf_text as conf, smoke_rules, units_off
+from tests.linux_image.support import (DATE, GW, LIB, REPO, UPDATE_UNITS, Sandbox, conf_text as conf, constant, gh_says,
+                                       smoke_rules, units_off)
 
 SCRIPT = os.path.join(REPO, 'bin', 'linux-image-smoke')
 CONN = re.compile(r'^sudo -n -u runner timeout 6 bash -c exec 3<>/dev/tcp/([^/ ]+)/([0-9]+)$')
@@ -23,8 +26,8 @@ CCONN = re.compile(r'^sudo -n -u runner docker run --rm \S+ timeout 6 bash -c ex
 
 
 class Smoke:
-    def __init__(self, test, conf_text, targets=(), units=None):
-        self.sb = Sandbox(test, smoke_rules(list(targets), units))
+    def __init__(self, test, conf_text, targets=(), units=None, **kw):
+        self.sb = Sandbox(test, smoke_rules(list(targets), units, **kw))
         if conf_text is not None:
             self.sb.write_conf(conf_text)
         self.copy = self.sb.install(SCRIPT, 'linux-image-smoke')
@@ -93,6 +96,32 @@ class AutoUpdatesOff(unittest.TestCase):
                 self.assertEqual(len(bad), 1, r.stdout)
                 self.assertTrue(bad[0].startswith("BAD  %s is [%s], want masked" % (u, state)), bad)
                 self.assertIn('SMOKE FAIL', r.stdout)
+
+
+class GhFloor(unittest.TestCase):
+    def smoke(self, image, gh):
+        s = Smoke(self, conf('example-linux', A), A, gh=gh)
+        s.sb.add_vm(image)
+        return s.run(image)
+
+    def test_control_a_gh_at_or_above_the_floor_passes_on_both_images(self):
+        for v in (constant(LIB, 'GH_FLOOR'), '2.108.0'):
+            for image in ('example-linux-tart-' + DATE, 'example-linux-docker-tart-' + DATE):
+                with self.subTest(image=image, gh=v):
+                    r = self.smoke(image, (0, gh_says(v)))
+                    self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                    self.assertIn('ok   gh %s' % v, r.stdout)
+
+    def test_an_old_gh_or_none_fails_the_smoke(self):
+        for rc, out, seen in ((0, 'gh version 2.45.0 (2025-07-18 Ubuntu 2.45.0-1ubuntu0.3)', '2.45.0'), (127, '', '')):
+            for image in ('example-linux-tart-' + DATE, 'example-linux-docker-tart-' + DATE):
+                with self.subTest(image=image, gh=seen):
+                    r = self.smoke(image, (rc, out))
+                    self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                    bad = [l.split(' ', 2)[2] for l in r.stdout.splitlines() if ' BAD ' in l]
+                    self.assertEqual(len(bad), 1, r.stdout)
+                    self.assertTrue(bad[0].startswith('BAD  gh [%s], want >= ' % seen), bad)
+                    self.assertIn('SMOKE FAIL', r.stdout)
 
 
 class ImageName(unittest.TestCase):

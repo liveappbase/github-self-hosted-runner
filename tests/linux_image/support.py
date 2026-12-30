@@ -94,10 +94,16 @@ def units_off(**states):
     return [('systemctl is-enabled ' + u,) + states.get(re.sub('[.-]', '_', u), (1, 'masked')) for u in UPDATE_UNITS]
 
 
-def smoke_rules(targets=TARGETS, units=None):
+def gh_says(version):
+    """what `gh --version` prints"""
+    return 'gh version %s (2026-12-16)\nhttps://github.com/cli/cli/releases/tag/v%s' % (version, version)
+
+
+def smoke_rules(targets=TARGETS, units=None, gh=(0, gh_says('2.108.0'))):
     """RULES for a smoke that passes: the wall drops the gateway and TARGETS, github.com:22 connects, the automatic
-    updates are off (UNITS: other answers, units_off)"""
+    updates are off (UNITS: other answers, units_off), gh is new enough (GH: another (rc, stdout))"""
     r = [
+        ('gh --version',) + tuple(gh),
         ('id -un', 0, 'admin'),
         ('cat /etc/machine-id', 0, '0123456789abcdef0123456789abcdef'),
         ('grep -v ^# /etc/resolv.conf', 0, 'nameserver 1.1.1.1\nnameserver 8.8.8.8'),
