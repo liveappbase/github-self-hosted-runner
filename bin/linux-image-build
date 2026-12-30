@@ -117,6 +117,16 @@ groot sh -c 'h=$(hostname) && { grep -qw "$h" /etc/hosts || printf "127.0.1.1 %s
 gexec getent hosts $(gexec hostname) > /dev/null || die "the guest's own hostname does not resolve"
 say "own hostname $(gexec hostname) resolves (/etc/hosts)"
 
+# Ubuntu's automatic updates off (UPDATE_UNITS in linux-image-lib says what they do to a job), before this build's own
+# apt-get, which they could also hold up. The jobs' VMs then keep the image's packages: the ones this build installs
+# are current, the others are the pinned BASE's.
+groot systemctl mask --now $UPDATE_UNITS > /dev/null 2>&1 || die "turning off Ubuntu's automatic updates failed"
+for u in $UPDATE_UNITS; do
+  state=$(gexec systemctl is-enabled $u 2> /dev/null)
+  [[ $state == masked ]] || die "$u is [$state], want masked: Ubuntu's automatic updates would run in the jobs' VMs"
+done
+say "Ubuntu's automatic updates are off (masked: $UPDATE_UNITS)"
+
 groot env DEBIAN_FRONTEND=noninteractive apt-get update -q > /dev/null || die "apt-get update failed"
 # git from git's own PPA, as the Linux pool's image has it (the actions-runner base): Ubuntu 24.04's git 2.43 lacks what
 # the gate's state-config cells use (the incremental multi-pack-index: exit 129), measured on the first Studio gate.

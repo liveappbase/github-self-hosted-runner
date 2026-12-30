@@ -78,6 +78,8 @@ print -r -- '/dev/disk3s5 2000000000 100000000 1900000000 6% /System/Volumes/Dat
 
 
 GW = '192.0.2.1'
+# the units that install Ubuntu's updates by themselves: apt-daily fetches the lists, apt-daily-upgrade installs
+UPDATE_UNITS = ['apt-daily.timer', 'apt-daily-upgrade.timer', 'apt-daily.service', 'apt-daily-upgrade.service']
 TARGETS = ['192.0.2.10:80', '198.51.100.20:22', '203.0.113.30:22']
 
 
@@ -86,8 +88,15 @@ def conf_text(image, targets=TARGETS):
     return '# the host values of the Linux images\nimage = %s\nwall-targets = %s\n' % (image, ' '.join(targets))
 
 
-def smoke_rules(targets=TARGETS):
-    """RULES for a smoke that passes: the wall drops the gateway and TARGETS, github.com:22 connects"""
+def units_off(**states):
+    """RULES: `systemctl is-enabled UNIT` as systemd answers it for a masked unit (rc 1), but for STATES
+    (a unit's name with _ for . and -) -> that (rc, stdout)"""
+    return [('systemctl is-enabled ' + u,) + states.get(re.sub('[.-]', '_', u), (1, 'masked')) for u in UPDATE_UNITS]
+
+
+def smoke_rules(targets=TARGETS, units=None):
+    """RULES for a smoke that passes: the wall drops the gateway and TARGETS, github.com:22 connects, the automatic
+    updates are off (UNITS: other answers, units_off)"""
     r = [
         ('id -un', 0, 'admin'),
         ('cat /etc/machine-id', 0, '0123456789abcdef0123456789abcdef'),
@@ -101,6 +110,7 @@ def smoke_rules(targets=TARGETS):
         ('sh -c command -v docker', 1, ''),
         ('*/dev/tcp/github.com/22', 0, ''),
     ]
+    r += units_off() if units is None else units
     return r + [('*/dev/tcp/' + t.replace(':', '/'), 124, '') for t in list(targets) + [GW + ':22']]
 
 

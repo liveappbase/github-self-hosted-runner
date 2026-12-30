@@ -6,6 +6,8 @@ conf's path rewritten to the sandbox's conf (tests/linux_image/support.py). Ever
 documentation addresses (RFC 5737) and made-up names.
 - WallTargets: the wall cells call exactly the gateway and then the conf's targets, in its order, from the job user;
   on a -docker image the container cells call the same list. CONTROL: another conf -> that other list.
+- AutoUpdatesOff: an image whose automatic Ubuntu updates are on (any of their units is not masked) fails, whatever
+  the other cells say. CONTROL: all masked -> SMOKE PASS.
 - ImageName: an image of the conf's form is smoked; a name outside it is refused before any tart call, as is a run
   with no conf. (That the build's names are the forms the smoke accepts: test_build's ImageNameFromConf.)
 """
@@ -13,7 +15,7 @@ import os
 import re
 import unittest
 
-from tests.linux_image.support import DATE, GW, REPO, Sandbox, conf_text as conf, smoke_rules
+from tests.linux_image.support import DATE, GW, REPO, UPDATE_UNITS, Sandbox, conf_text as conf, smoke_rules, units_off
 
 SCRIPT = os.path.join(REPO, 'bin', 'linux-image-smoke')
 CONN = re.compile(r'^sudo -n -u runner timeout 6 bash -c exec 3<>/dev/tcp/([^/ ]+)/([0-9]+)$')
@@ -21,8 +23,8 @@ CCONN = re.compile(r'^sudo -n -u runner docker run --rm \S+ timeout 6 bash -c ex
 
 
 class Smoke:
-    def __init__(self, test, conf_text, targets=()):
-        self.sb = Sandbox(test, smoke_rules(list(targets)))
+    def __init__(self, test, conf_text, targets=(), units=None):
+        self.sb = Sandbox(test, smoke_rules(list(targets), units))
         if conf_text is not None:
             self.sb.write_conf(conf_text)
         self.copy = self.sb.install(SCRIPT, 'linux-image-smoke')
@@ -65,6 +67,32 @@ class WallTargets(unittest.TestCase):
         s = self.smoke('example-linux-docker-tart-' + DATE, B)
         self.assertEqual(s.walls(CONN), ['github.com:22', GW + ':22'] + B)
         self.assertEqual(s.walls(CCONN), ['github.com:22', GW + ':22'] + B)
+
+
+class AutoUpdatesOff(unittest.TestCase):
+    def smoke(self, image, units=None):
+        s = Smoke(self, conf('example-linux', A), A, units)
+        s.sb.add_vm(image)
+        return s.run(image)
+
+    def test_control_masked_units_pass_on_both_images(self):
+        for image in ('example-linux-tart-' + DATE, 'example-linux-docker-tart-' + DATE):
+            with self.subTest(image=image):
+                r = self.smoke(image)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                for u in UPDATE_UNITS:
+                    self.assertIn('ok   %s is masked' % u, r.stdout)
+
+    def test_one_unit_that_is_not_masked_fails_the_smoke(self):
+        cells = [(u, 0, 'static' if u.endswith('.service') else 'enabled') for u in UPDATE_UNITS]
+        for u, rc, state in cells + [(UPDATE_UNITS[0], 1, 'disabled'), (UPDATE_UNITS[0], 1, '')]:
+            with self.subTest(unit=u, state=state):
+                r = self.smoke('example-linux-tart-' + DATE, units_off(**{re.sub('[.-]', '_', u): (rc, state)}))
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                bad = [l.split(' ', 2)[2] for l in r.stdout.splitlines() if ' BAD ' in l]
+                self.assertEqual(len(bad), 1, r.stdout)
+                self.assertTrue(bad[0].startswith("BAD  %s is [%s], want masked" % (u, state)), bad)
+                self.assertIn('SMOKE FAIL', r.stdout)
 
 
 class ImageName(unittest.TestCase):

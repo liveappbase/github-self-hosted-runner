@@ -17,6 +17,9 @@ commands from RULES below, a substitute real-run ends when its VM is stopped. Ev
 - ImageNameFromConf: with `image = NAME` the build makes NAME-tart-<date>, and with --docker NAME-docker-tart-<date>,
   and the smoke (the same conf) accepts both. CONTROL: another NAME -> other names, and the smoke refuses the first
   NAME's form. No conf, or a conf the reader refuses -> STOP before any tart call.
+- AutoUpdatesOff: both images: the units that install Ubuntu's updates by themselves are masked before the first
+  apt-get, so no update restarts the guest agent's service, and with it the runner, in the middle of a job. A mask that
+  fails, or a unit that is not masked after it, STOPs before any apt-get. CONTROL: all masked -> it goes on, DONE.
 (That a whole run makes the calls the pre-move builder made, but for the named differences, is the move's private
 proof, beside its keyed compare: the pre-move copy is not public.)
 """
@@ -24,7 +27,8 @@ import os
 import re
 import unittest
 
-from tests.linux_image.support import DATE, REPO, TARGETS, Sandbox, conf_text, constant, smoke_rules
+from tests.linux_image.support import (DATE, REPO, TARGETS, UPDATE_UNITS, Sandbox, conf_text, constant, smoke_rules,
+                                       units_off)
 
 SCRIPT = os.path.join(REPO, 'bin', 'linux-image-build')
 SMOKE = os.path.join(REPO, 'bin', 'linux-image-smoke')
@@ -43,7 +47,7 @@ def colons(*fprs):
 
 
 def rules(git_fpr_out, docker_fpr_out=None):
-    return [
+    return units_off() + [
         ('id -u', 0, '501'),
         ('id -un', 0, 'admin'),
         ('uname -m', 0, 'aarch64'),
@@ -138,6 +142,46 @@ class GitPpaKey(unittest.TestCase):
         self.assertIn('linux-image-build: STOP the git-core PPA key has fingerprint [%s %s], want %s'
                       % (pin, WRONG_FPR, pin), r.stdout)
         self.assertFalse(any('ppa.launchpadcontent.net' in c for c in b.sb.execs()))
+
+
+class AutoUpdatesOff(unittest.TestCase):
+    MASK = 'sudo -n systemctl mask --now ' + ' '.join(UPDATE_UNITS)
+
+    def build(self, args, first=()):
+        b = Build(self, SCRIPT, colons(pinned(self)))
+        b.sb.set_rules(list(first) + rules(colons(pinned(self))))
+        return b, b.run(*args)
+
+    def stops(self, args, first, why):
+        b, r = self.build(args, first)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn('linux-image-build: STOP ' + why, r.stdout)
+        self.assertEqual([c for c in b.sb.execs() if 'apt-get' in c], [], 'it stopped before any apt-get')
+        self.assertEqual(b.sb.vms(), [], 'the build VM is deleted, no image made')
+
+    def test_control_the_units_are_masked_and_read_back_before_the_first_apt_get(self):
+        for args, image in (((), 'example-linux-tart-'), (('--docker',), 'example-linux-docker-tart-')):
+            with self.subTest(args=args):
+                b, r = self.build(args)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual(b.sb.vms(), [image + DATE])
+                execs = b.sb.execs()
+                first_apt = next(i for i, c in enumerate(execs) if 'apt-get' in c)
+                self.assertEqual([i for i, c in enumerate(execs) if ' mask ' in c], [execs.index(self.MASK)])
+                reads = [execs.index('systemctl is-enabled ' + u) for u in UPDATE_UNITS]
+                self.assertLess(execs.index(self.MASK), min(reads))
+                self.assertLess(max(reads), first_apt)
+
+    def test_a_mask_that_fails_stops(self):
+        for args in ((), ('--docker',)):
+            with self.subTest(args=args):
+                self.stops(args, [(self.MASK, 1, '')], "turning off Ubuntu's automatic updates failed")
+
+    def test_a_unit_that_is_not_masked_stops(self):
+        cells = [(u, 0, 'static' if u.endswith('.service') else 'enabled') for u in UPDATE_UNITS]
+        for u, rc, state in cells + [(UPDATE_UNITS[0], 1, 'disabled'), (UPDATE_UNITS[0], 1, '')]:
+            with self.subTest(unit=u, state=state):
+                self.stops((), [('systemctl is-enabled ' + u, rc, state)], '%s is [%s], want masked' % (u, state))
 
 
 KEYRING_GIT = '/etc/apt/keyrings/git-core-ppa.asc'
