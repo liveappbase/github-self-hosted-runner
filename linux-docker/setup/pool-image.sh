@@ -239,7 +239,8 @@
 #   rollback's; DIGEST's image already: nothing to switch, config.toml.prev kept as it is: done, `running`, when, checked
 #   ONCE after the `config-sha` line, config.toml is still `config-sha` naming DIGEST's image and runscaler RUNS since
 #   its install, else `end`, but with --now THE SHORTCUT'S RESTART when config.toml is still that file and no
-#   runscaler has started since its install); START STATE (the unit active and enabled, config.toml installed before its start: else
+#   runscaler has started since its install); THE NEW IMAGE (the registry must serve DIGEST's image too: runscaler pulls
+#   it only at its start, and a failed pull ends it; else STOP check failed); START STATE (the unit active and enabled, config.toml installed before its start: else
 #   not now), then `start-state` (config-sha runs: RECOVER may start it with no validate); DISK (RUN_USER's
 #   filesystem, D1's data and the registry, at least DISK_PCT % free: runscaler's min_free, runner-facts.sh's disk_ok); jq (`jq --version` a core
 #   row of ~/build/core/TESTED_JQ); the PINS; then PRE-VALIDATE: `03-runscaler.sh render
@@ -1503,6 +1504,11 @@ un_up() {
     0) ;;
     1) ustop "check failed" "the registry does not serve $rb, $rbw: its rollback could not start a runner" ;;
     *) ustop "check failed" "the registry ($REG) does not answer, so it cannot be checked that it still serves $rb, $rbw (the rollback's)" ;;
+  esac
+  pulls "$new"; case $? in   # runscaler pulls it only at its start, and a failed pull ends it: the pool would be down
+    0) ;;
+    1) ustop "check failed" "the registry does not serve $new, the image to switch to (removed since its build, or not this registry's): runscaler could not start on it. Build it again as ${RUN_USER} (bash ~/build/setup/02-d1.sh build $VERSION)" ;;
+    *) ustop "check failed" "the registry ($REG) does not answer, so it cannot be checked that it serves $new, the image to switch to" ;;
   esac
   { [ "$(exec 8>&- 9>&-; systemctl --user is-active runscaler 2> /dev/null)" = active ] && [ "$(exec 8>&- 9>&-; systemctl --user is-enabled runscaler 2> /dev/null)" = enabled ]; } \
     || unot "START STATE: runscaler is not active and enabled"

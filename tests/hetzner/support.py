@@ -443,6 +443,8 @@ if urls and urls[0].startswith('http://127.0.0.1:') and '/manifests/' in urls[0]
     c = json.load(open(SB + '/curl.json'))      # the registry: 0 = it serves that digest, 22 = it does not
     if c.get('registry_rc', 0):
         sys.exit(c['registry_rc'])
+    if urls[0].rsplit('/', 1)[1] in c.get('silent', []):   # no answer for that digest alone
+        sys.exit(28)
     sys.exit(0 if urls[0].rsplit('/', 1)[1] in c.get('served', []) else 22)
 if urls and urls[0].startswith('http://127.0.0.1:') and urls[0].endswith('/healthz'):
     with open(SB + '/logs/events.log', 'a') as f:
