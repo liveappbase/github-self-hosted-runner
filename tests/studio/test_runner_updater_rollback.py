@@ -128,6 +128,9 @@ class TestRollback(unittest.TestCase):
         for n in (1, 2, 3):
             w.validate('api', call=n)
         self.assertEqual(rollback(w).returncode, 0)
+        self.assertEqual([l for l in w.journal() if l.startswith('validate pre')],
+                         ['validate pre %d API-ONLY' % n for n in (1, 2, 3)])
+        assert_runs(self, w, config((('mac-a', OLD),)).encode())
 
     def test_pre_validate_unknown_is_pending_then_rollback_failed_after_2_h(self):
         w = rb_win(self)

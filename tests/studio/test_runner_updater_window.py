@@ -28,7 +28,7 @@ from unittest import mock
 
 from tests.studio.support import bad_name, group_gone
 from tests.studio.test_runner_updater import BACKGROUND, FIX, HEALTHZ, IMG, IMG2, P, Rig, config, proc_line, read_text
-from tests.studio.test_runner_updater_state import Paths, fam, lib_run, lines_of, state, stop
+from tests.studio.test_runner_updater_state import Paths, cand, fam, lib_run, lines_of, state, stop
 from tests.studio import test_golden_build as gb
 
 FAM = 'mac-golden'
@@ -643,14 +643,6 @@ class TestPreWindowStops(unittest.TestCase):
         w.validate('unknown', call=1)
         self.stopped(w, 'check failed', 'pre-window validate (pre) is UNKNOWN (exit 1)')
 
-    def test_control_three_api_only_at_pre_validate_count_as_pass(self):
-        w = Win(self)
-        for n in (1, 2, 3):
-            w.validate('api', call=n)
-        w.ok()
-        self.assertEqual([l for l in w.journal() if l.startswith('validate pre')],
-                         ['validate pre 1 API-ONLY', 'validate pre 2 API-ONLY', 'validate pre 3 API-ONLY'])
-
     def test_a_later_good_window_clears_the_held_window_stops_and_keeps_the_others(self):
         # the other STOP: a ROLLED BACK of an older version (a newer release proceeds alone past it). Not JOBS FAIL ON
         # THE NEW IMAGE or NO EVIDENCE: a switched close drops those (S3b-4b r3 P3-1; test_runner_updater_close,
@@ -838,17 +830,145 @@ class TestAfterDisable(unittest.TestCase):
         # the target was installed once: the validate saw it
         self.assertEqual(w.validates()[2][2], w.value('edited-sha'))
 
-    def test_three_api_only_after_the_build_and_after_the_edit_reach_enable_done(self):
-        for calls in ((2, 3, 4), (3, 4, 5)):
-            with self.subTest(calls=calls):
+    def test_three_api_only_after_the_edit_reach_enable_done(self):
+        w = Win(self)
+        for n in (3, 4, 5):
+            w.validate('api', call=n)
+        w.ok()
+        self.assertIn('enable-done', w.keys())
+        self.assertEqual(w.config_now(), switched_config(w.pre, 'liveapp-mac-golden-' + today()))
+        self.assertEqual(w.family()['stops'], [])
+
+
+class TestSwitchNeedsAFullPass(unittest.TestCase):
+    """A SWITCH NEEDS A FULL PASS: runscaler checks the image only after GitHub's API answers, so API-ONLY never counts
+    as a pass at a switch's `pre` (three: not now, nothing changed) and `target` (tried again for TARGET_WAIT, then the
+    old image). `post` and `hand` keep the three tries, and so does a rollback (test_runner_updater_rollback.py). The
+    rig's tries of `target` are 0.1 s apart."""
+
+    API = '  ✗ scaleset[0] "mac-ci-example" GitHub API: '
+
+    def tries(self, w, step):
+        return [l for l in w.journal() if l.startswith('validate %s ' % step)]
+
+    def past_the_limit(self, sets=('mac-a',), **kw):
+        """a window whose target validate stays API-ONLY past a limit of 1 s"""
+        w = Win(self, extra_rewrites=[('TARGET_WAIT=1800', 'TARGET_WAIT=1')], **kw)
+        w.r.set_curl(json.dumps(healthz(*sets)))
+        w.validate('api')
+        w.validate('pass', call=1)
+        res = w.run()
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        return w, res, os.path.join(w.vms, 'liveapp-mac-golden-' + today())
+
+    def test_three_api_only_at_pre_are_not_now(self):
+        for cmd in ('rebuild', 'switch-now'):
+            with self.subTest(cmd=cmd):
                 w = Win(self)
-                for n in calls:
+                w.validate('api')
+                res = w.run(cmd)
+                self.assertEqual(res.returncode, 5, res.stdout + res.stderr)
+                line, = [l for l in res.stdout.splitlines() if ': not now: ' in l]
+                self.assertTrue(line.startswith('runner-updater: %s %s: not now: PRE-VALIDATE: ' % (cmd, FAM)), line)
+                self.assertIn(self.API, line)            # the validate line: an expired token reads as API-ONLY too
+                self.assertTrue(line.endswith('; nothing changed'), line)
+                self.assertEqual(len(w.validates()), 3)
+                self.assertEqual((w.calls('runner-disable'), w.builds(), os.path.exists(w.u.window)), ([], [], False))
+                self.assertEqual(os.listdir(os.path.join(w.r.statedir, 'windows')), [])   # its folder went
+                self.assertEqual((w.family(), w.config_now(), os.path.exists(w.r.flag)), (None, w.pre, True))
+
+    def test_api_only_at_pre_3_days_from_eligibility_is_no_idle(self):
+        w = Win(self, extra_rewrites=[(TestNotNow.SINCE, '  since=$(( now - %d ))' % (3 * 86400))])
+        w.validate('api')
+        res = w.run()
+        self.assertEqual(res.returncode, 1, res.stdout)
+        self.assertIn('runner-updater: STOP NO IDLE: PRE-VALIDATE: ', res.stdout)
+        self.assertEqual([s['stop'] for s in w.family()['stops']], ['NO IDLE'])
+        self.assertEqual(w.calls('runner-disable'), [])
+
+    def test_control_a_pass_at_the_third_pre_try_goes_on(self):
+        w = Win(self)
+        w.validate('api', call=1)
+        w.validate('api', call=2)
+        w.ok()
+        self.assertEqual(self.tries(w, 'pre'), ['validate pre 1 API-ONLY', 'validate pre 2 API-ONLY', 'validate pre 3 PASS'])
+
+    def test_the_target_is_tried_again_until_it_passes_with_one_build(self):
+        w = Win(self)
+        for n in range(2, 7):                            # five: more than the three tries of the other steps
+            w.validate('api', call=n)
+        w.ok()
+        self.assertEqual(self.tries(w, 'target'), ['validate target %d API-ONLY' % n for n in range(1, 6)]
+                         + ['validate target 6 PASS'])
+        out = 'liveapp-mac-golden-' + today()
+        self.assertEqual((w.config_now(), len(w.builds())), (switched_config(w.pre, out), 1))
+        self.assertEqual((w.family()['candidate']['lines'], w.family()['stops']), ({'mac-a': out}, []))
+        self.assertTrue(os.path.exists(os.path.join(w.vms, out)))
+        self.assertNotIn('delete', w.keys())
+
+    def test_past_the_limit_the_old_image_runs_and_the_new_one_goes(self):
+        w, res, out = self.past_the_limit()
+        stop_line, = stop_lines(res.stdout)
+        self.assertTrue(stop_line.startswith("runner-updater: STOP check failed: GitHub's API did not answer"), stop_line)
+        self.assertIn('`runner-updater retry %s`' % FAM, stop_line)
+        self.assertIn(self.API, stop_line)
+        self.assertEqual({l.split()[-1] for l in self.tries(w, 'target')}, {'API-ONLY'})
+        # the name to use is in the journal's STOP line too: RECOVER holds a STOP again from it, cut at 900 bytes
+        self.assertIn('`runner-updater retry %s`' % FAM, w.value('stop'))
+        self.assertEqual((w.config_now(), os.path.exists(w.r.flag)), (w.pre, True))
+        self.assertEqual([e[2] for e in w.enables()], [sha(w.pre)])
+        self.assertNotIn('edited-sha', w.keys())         # no config named the image
+        self.assertFalse(os.path.exists(out))
+        self.assertEqual(w.value('delete'), os.path.basename(out))
+        self.assertEqual([c for c in w.calls('tart') if c[0] == 'delete'], [['delete', os.path.basename(out)]])
+        k = w.keys()
+        self.assertLess(k.index('running'), k.index('delete'))      # CI first
+        self.assertTrue(os.path.exists(os.path.join(w.vms, OLD)))
+        # `retry`, and a new window on the same UTC day
+        self.assertEqual([s['stop'] for s in w.family()['stops']], ['check failed'])
+        self.assertIn('cleared check failed', w.r.cmd('retry', FAM).stdout)
+        w.validate('pass')
+        w.ok()
+        self.assertEqual(w.config_now(), switched_config(w.pre, os.path.basename(out)))
+        self.assertTrue(os.path.exists(out))
+
+    def test_past_the_limit_an_image_a_config_line_names_is_kept(self):
+        out = 'liveapp-mac-golden-' + today()
+        w, res, path = self.past_the_limit(sets=('mac-a', 'mac-c'), cfg=config((('mac-a', OLD), ('mac-c', out))))
+        self.assertTrue(os.path.exists(path), res.stdout)
+        self.assertNotIn('delete', w.keys())
+
+    def test_past_the_limit_an_image_the_state_names_is_kept(self):
+        out = 'liveapp-mac-golden-' + today()
+        for member in ({'previous': {'mac-a': out}}, {'candidate': cand(V0, {'mac-a': out}, 1)}):
+            with self.subTest(member=member):
+                w, res, path = self.past_the_limit(s=state(on=True, families={'other': fam(**member)}, images={OLD: V0}))
+                self.assertTrue(os.path.exists(path), res.stdout)
+                self.assertIn('%s stays: the state names it' % out, res.stdout)
+                self.assertNotIn('delete', w.keys())
+
+    def test_control_another_class_ends_the_tries_at_once_and_keeps_the_image(self):
+        for kind, cls in (('nonapi', 'NON-API'), ('unknown', 'UNKNOWN')):
+            with self.subTest(kind=kind):
+                w = Win(self)
+                for n in range(2, 6):
                     w.validate('api', call=n)
-                w.ok()
-                self.assertIn('enable-done', w.keys())
-                out = 'liveapp-mac-golden-' + today()
-                self.assertEqual(w.config_now(), switched_config(w.pre, out))
-                self.assertEqual(w.family()['stops'], [])
+                w.validate(kind, call=6)
+                res = w.run()
+                self.assertEqual(res.returncode, 1, res.stdout)
+                self.assertIn('runner-updater: STOP check failed: validate (target) is %s (exit 1)' % cls, res.stdout)
+                self.assertEqual(self.tries(w, 'target')[-1], 'validate target 5 ' + cls)
+                self.assertEqual((len(w.validates()), w.config_now()), (6, w.pre))
+                self.assertTrue(os.path.exists(os.path.join(w.vms, 'liveapp-mac-golden-' + today())))
+
+    def test_control_three_api_only_on_a_persons_file_still_enable_ci_on_it(self):
+        w = Win(self)
+        w.hook('check-hook.2', 'print -r -- "# a hand edit" >> %s\n' % w.r.config)
+        for n in (3, 4, 5):                              # `hand`: CI is down, and the file may have run before
+            w.validate('api', call=n)
+        w.run()
+        self.assertEqual(self.tries(w, 'hand'), ['validate hand %d API-ONLY' % n for n in (1, 2, 3)])
+        self.assertEqual([e[2] for e in w.enables()], [sha(w.pre + b'# a hand edit\n')])
 
 
 class TestHandChange(unittest.TestCase):
@@ -1504,7 +1624,7 @@ class TestHandChangeAfterTheInstall(unittest.TestCase):
     ONCE = '[[ -f ${0:h}/done ]] || { print -r -- "# a hand edit" >> %s; : > ${0:h}/done }\n'
 
     def test_an_edit_between_two_tries_is_never_validated(self):
-        w = Win(self, win_rewrites=[('/bin/sleep $VALIDATE_GAP', '/bin/zsh -f $RU_TEST_HOOK')])
+        w = Win(self, win_rewrites=[('/bin/sleep $gap', '/bin/zsh -f $RU_TEST_HOOK')])
         hook = self.hook_file(w, 'gap', self.ONCE % w.r.config)
         w.validate('api', call=3)                 # post-edit try 1: API-ONLY; the edit lands before try 2
         found = switched_config(w.pre, 'liveapp-mac-golden-' + today()) + b'# a hand edit\n'

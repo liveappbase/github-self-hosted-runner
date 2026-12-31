@@ -157,12 +157,12 @@ The one text for every way back (also [docs/operations.md](docs/operations.md)'s
 
 From release 0.2.0 the host carries the runner-image updater, `/Users/ci/bin/runner-updater`. It builds a new golden image when GitHub publishes a new runner, gates it, switches a family's scale sets to it in a window with CI disabled, watches the jobs on it for 72 h, and rolls back when they fail. Every rule: [docs/operations.md](docs/operations.md) ("The updater: status, on, off, pass, protect" and the sections after it).
 
-- **Leave it OFF for now, and update the runner by hand ("Update", step 6).** Two reasons:
-  - In every release up to v0.2.2-rc.4, a switch stops at its first check on a real host, with `STOP check failed`: no switch can finish. The fix is in the code after that release.
-  - On the runscaler this release pins, a validate that GitHub's API does not answer (`API-ONLY`) has skipped runscaler's own check of the image. The updater counts three of them as a pass, so during an API outage it could switch to an image that runscaler then refuses.
+- **On v0.2.2-rc.4 and every older release, leave it OFF, and update the runner by hand ("Update", step 6).** Two reasons, both fixed in the code after that release:
+  - A switch stops at its first check on a real host, with `STOP check failed`: no switch can finish.
+  - On runscaler v0.22.0 and newer, a validate that GitHub's API does not answer (`API-ONLY`) has skipped runscaler's own check of the image. Those releases count three of them as a pass, so during an API outage the updater could switch to an image that runscaler then refuses. Now a switch needs a full pass, before it disables CI and of its new config.
 - It is OFF after a fresh install, and an upgrade keeps it ON or OFF. Install prints `UPDATER` (the first line of `runner-updater status`) and, while it is OFF, a line `NEXT (optional)`.
 - Its timer, the LaunchAgent `sh.liveapp.runner-updater` (install loads it), runs `/Users/ci/bin/runner-updater pass --log /Users/ci/Library/Logs/mac-runner/runner-updater.log` every 10 min. While the updater is OFF a pass does nothing, but it still ends an unfinished window. The log has one block per pass, from `=== pass <UTC> pid N` to `=== end rc N <UTC>`; above 1 MiB it is renamed to `runner-updater.log.1`. What a pass could not write there goes to `runner-updater.err` beside it.
-- To turn it on all the same (on a release after v0.2.2-rc.4, for example to test it), as ci:
+- To turn it on (on a release after v0.2.2-rc.4), as ci:
   1. Write its families file, `/Users/ci/.config/runner-updater/families` (its folder 0700): one line per family, `FAMILY tart SET [SET ...]`, with every scale set of the family (its `name` in config.toml) on that ONE line. Only `mac-golden` has a builder in this release. For example:
      ```
      mkdir -m 700 -p /Users/ci/.config/runner-updater && print -r -- 'mac-golden tart mac-ci-one mac-ci-two' > /Users/ci/.config/runner-updater/families
@@ -198,7 +198,7 @@ Run them as ci, in this order:
    ```
    /Users/ci/bin/runner-start validate > /Users/ci/validate.out 2>&1; /bin/zsh -f /Users/ci/mac-runner/current/bin/validate-class $? /Users/ci/validate.out
    ```
-   `PASS`: go to step 8. `API-ONLY` (GitHub's API did not answer): validate again, 20 s apart, up to 3 times; the third `API-ONLY` counts as a pass. `NON-API` or `UNKNOWN`: the NEXT choice. On runscaler v0.22.0, v0.22.1 and the pinned v0.23.0-liveapp.2, three `API-ONLY` do not cover the image: its validate checks the image only after GitHub's API answers. That is one reason to leave the updater OFF ("The updater" above).
+   `PASS`: go to step 8. `API-ONLY` (GitHub's API did not answer): validate again, 20 s apart, up to 3 times; the third `API-ONLY` counts as a pass. `NON-API` or `UNKNOWN`: the NEXT choice. On runscaler v0.22.0, v0.22.1 and the pinned v0.23.0-liveapp.2, three `API-ONLY` do not cover the image: its validate checks the image only after GitHub's API answers. They count here because CI is down and each choice is a config that ran before, or your own file; a switch of the updater does not count them ("The updater" above).
    1. The file with the last `installed` line's SHA, when the record is `kind rollback`, or has a `state-write switched` or `state-write rolled` line, or a `hand-change` line whose SHA is that SHA. It is the config itself when the config's sha is that SHA; else it is in the window's work folder, `/Users/ci/.local/state/runner-updater/windows/<the record's window ID>.d/`: the one `config.*` file there whose sha (`shasum -a 256 …/config.*`) is that SHA.
    2. The backup (the record's `backup` path), when its sha is the record's `config-sha`.
    3. The config as found (the copy of step 6).

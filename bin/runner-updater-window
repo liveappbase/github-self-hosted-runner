@@ -8,19 +8,20 @@
 # The caller holds the updater lock for the whole window, has loaded the state (ru_state), sourced
 # bin/runner-updater-lib, exports TZ=UTC and LC_ALL=C, and sets (bin/runner-updater's header has the values): RUNNER
 # CONFIG RUNLOG FAMILIES JQ PS CURL HEALTHZ_GAP DD CORE STATE PROTECTED WINDOW WINDOWS PINDIR RELBIN FLAG REAL REALRUN
-# LOGDIR TARTDIR BIN LOCK DF DU FLOOR_GIB VALIDATE_GAP CLOSE_WAIT CLOSE_POLL MTIME_WAIT, for RECOVER RECOVER_WAIT
-# RECOVER_POLL LSOF, and for the rollback window ROLLBACK_BOUND ACTIONS.
+# LOGDIR TARTDIR BIN LOCK DF DU FLOOR_GIB VALIDATE_GAP TARGET_GAP TARGET_WAIT CLOSE_WAIT CLOSE_POLL MTIME_WAIT, for
+# RECOVER RECOVER_WAIT RECOVER_POLL LSOF, and for the rollback window ROLLBACK_BOUND ACTIONS.
 #
 # ru_window FAMILY VERSION SHA256 MODE SINCE COMMAND [RECIPE] — ONE switch window: FAMILY's sets go from the image they
 #   run (the old image) to a new image its builder makes with runner VERSION (the tarball's SHA256). MODE: idle (the
 #   idle pair before runner-disable) | now (switch-now: no idle pair, and it says so). SINCE: when the release became
-#   due (the commands: now): a window that waits at START STATE or IDLE 3 days (NO_IDLE_S) from SINCE is STOP NO IDLE.
+#   due (the commands: now): a window that waits at START STATE, PRE-VALIDATE (GitHub's API does not answer) or IDLE 3
+#   days (NO_IDLE_S) from SINCE is STOP NO IDLE.
 #   COMMAND (rebuild | switch-now | pass) is journaled. RECIPE: the family's recipe (bin/runner-updater-release,
 #   rl_recipe) as the window builds with it: a window that switches keeps it in the candidate (`recipe`), which KEEP's
 #   ACCEPT writes as the family's baseline (PLAN D2 :143); none given (or a RECOVER close): none kept. It prints its steps ("runner-updater: window: ...") and every STOP line.
 #   Returns 0: the window closed on the new image (switched). 1: a STOP (held in the state, the window ended) or a
-#   REFUSE (nothing changed, nothing held). 2: not now (START STATE or IDLE; nothing changed, nothing held). 3: the
-#   window journal stays open: a failure the window cannot end itself; RECOVER ends it.
+#   REFUSE (nothing changed, nothing held). 2: not now (START STATE, PRE-VALIDATE or IDLE; nothing changed, nothing
+#   held). 3: the window journal stays open: a failure the window cannot end itself; RECOVER ends it.
 #
 # THE ORDER. Before runner-disable (each failure: no journal, no runner-disable, NO drain):
 #   1. FAMILY LINES: the config is copied once (the window's BACKUP, WDIR/config.backup.toml); every set of the family
@@ -34,7 +35,8 @@
 #      size (du -sk of TARTDIR/vms/OLD, GiB rounded up). Else, or a size it cannot read: STOP DISK.
 #   4. `runner-enable --check` (the release's own runner-enable: it has --check) passes; else STOP check failed.
 #   5. PRE-VALIDATE: the backup (the current config: a switch's target image does not exist yet) as a temp copy,
-#      `runner-start validate BACKUP`, under the ONE VALIDATE RULE (below); else STOP check failed.
+#      `runner-start validate BACKUP`, under the ONE VALIDATE RULE (below). It needs a PASS (A SWITCH NEEDS A FULL
+#      PASS, below): three API-ONLY = not now, and the text quotes the validate line; else STOP check failed.
 #   6. FROM: the runscaler the window will stop, read once (ps). It is the window's `from` (THE OWN RESTART, below)
 #      only when it is the state's boundary process (the one the last pass saw at its position); else `from none`.
 #      Then the idle pair LAST (MODE idle): two /healthz reads HEALTHZ_GAP apart, decided by core/idle.jq over EVERY set
@@ -55,7 +57,8 @@
 #  11. `golden-gate OUTPUT --journal WINDOW` (it journals its clone): GREEN (exit 0) only.
 #  12. `runner-enable --check` again.
 #  13. The target: the backup with the family's runner-image lines set to the output (ru_w_edit: those lines and no
-#      other change), validated as a temp copy under the ONE VALIDATE RULE.
+#      other change), validated as a temp copy under the ONE VALIDATE RULE. It needs a PASS (A SWITCH NEEDS A FULL
+#      PASS, below): API-ONLY is tried again for TARGET_WAIT, with CI off; then STOP check failed.
 #  14. CONFIG EDIT, under the runner lock (LOCK, zsystem flock: no install, golden-build or golden-gate runs meanwhile):
 #      the config's sha compared with the backup's again: another = A HAND CHANGE UNDER THE RUNNER LOCK (below): no
 #      edit, STOP HAND CHANGE, CI on the file as found only when a copy of it validates. Else the target is installed by
@@ -129,9 +132,12 @@
 #   EVIDENCE, as a rolled-back close and PINNED RUNNER RETIRED's do: they judged the candidate this window replaced,
 #   and KEEP judges the new one (HAND CHANGE's line is `rebuild FAMILY`, so a rebuild of an open candidate is a
 #   supported path). A held close keeps them.
-#   A held close whose gate did not pass (no `gate green 0` line) first deletes the builder's names (the output, the
-#   work VM) that tart lists, each journaled first (`delete`), and only when no non-comment line of the config names it
-#   (PLAN D5, RECOVER step 3): golden-prune would keep a gate-RED image as the way back. The old image is never one.
+#   A held close whose image did not pass its gate (no `gate green 0` line), or whose `target` validate ended at
+#   API-ONLY (its last `validate target` line: no config ever named the image, and its name of the day must be free
+#   for the next window), first deletes the builder's names (the output, the work VM) that tart lists, each journaled
+#   first (`delete`), and only when no non-comment line of the config and no family's candidate or `previous` in the
+#   state names it (PLAN D5, RECOVER step 3): golden-prune would keep a gate-RED image as the way back. The old image
+#   is never one.
 # THE STOP RULE: a window's STOPs replace the family's held STOPs of the same names. A STOP before runner-disable
 # replaces nothing else: a held POOL DOWN, NO IDLE (its release) or DISK still holds, and it proved nothing about them.
 # A window that ran runner-disable also replaces the family's other window STOPs (check failed, HAND CHANGE, NO IDLE,
@@ -141,7 +147,13 @@
 #
 # THE ONE VALIDATE RULE (PLAN D5), ru_w_validate: up to 3 tries VALIDATE_GAP seconds apart, each classified by
 # bin/validate-class: PASS ends it; API-ONLY tries again, and after the third counts as PASS; NON-API or UNKNOWN is a
-# STOP class at once. Each try's whole output is WDIR/validate-STEP-N.out. The window's config copies are all named
+# STOP class at once. A SWITCH NEEDS A FULL PASS: runscaler checks the image only after GitHub's API answers
+# (bin/validate-class), so in a window of kind `switch` API-ONLY never counts as PASS at two steps. `pre`: after the
+# third, not now. `target`: tried again every TARGET_GAP s, no try later than TARGET_WAIT s after the first (CI is off,
+# and neither config can start without the API); a PASS in that time goes on with the image as built. Every other step
+# (`post`: the bytes `target` passed; `hand`, `recover`, all of a rollback: a config that ran before, or a person's)
+# keeps the three tries: to refuse those in an outage keeps CI off. Each try's whole output is
+# WDIR/validate-STEP-N.out. The window's config copies are all named
 # WDIR/config.NAME.toml: runscaler takes the config's type from the extension, so runner-start refuses another ending.
 # A journal value made from a tool's text (`build-failed`, `pre-close-failure`, `stop`) goes through ru_w_clean: one
 # line, each control character a `?`, at most 900 bytes. runner-journal refuses a control character or more than 1000
@@ -171,7 +183,8 @@
 #   pin-before none | V H     ^pin-before (none|V H)$
 #   target S=I...             ^target S=I( S=I)*$   (the family's lines a TARGET config names, sets in config order;
 #                                            appended, never rewritten: the LAST one is what must run)
-#   validate STEP N CLASS     ^validate (pre|target|post|recover|hand) [1-3] (PASS|API-ONLY|NON-API|UNKNOWN)$
+#   validate STEP N CLASS     ^validate ((pre|post|recover|hand) [1-3]|target [1-9][0-9]*)
+#                                            (PASS|API-ONLY|NON-API|UNKNOWN)$
 #                                            (WDIR/validate-STEP-N.out; `recover`: RECOVER's validate of a copy of a
 #                                            rollback's installed lines; `hand`: of a person's file, the window's or
 #                                            RECOVER's)
@@ -210,7 +223,7 @@
 #   running PID START         ^running [0-9]+ [0-9]+$  (the last TARGET runs)
 #   stop NAME: TEXT           ^stop (check failed|HAND CHANGE|POOL DOWN|DISK|NO IDLE|ROLLBACK FAILED|CI DISABLED|
 #                                    ROLLED BACK): .*$
-#   [delete I]                ^delete I$           (a held close whose gate did not pass: before tart deletes I)
+#   [delete I]                ^delete I$           (a held close, CLOSE's rule: before tart deletes I)
 #   pin-rule V H | removed    ^pin-rule (removed|V H)$ (D2's ONE RULE, before the pin is written or removed)
 #   state-write switched|rolled|held  ^state-write (switched|rolled|held)$ (before the state is written: the
 #                                            family's new candidate, a rollback's end, or only this window's STOPs)
@@ -283,8 +296,8 @@
 #      once): then STOP CI DISABLED (held; it is not held again at the close), the journal stays open, and the next
 #      pass checks again.
 #   3. A switch's builder names (the work VM, the output, the gate's clone) that tart lists, unless the gate passed
-#      (`gate green 0`), and only when no non-comment line of the config names them: deleted, each journaled first
-#      (ru_w_prune).
+#      (`gate green 0`) and `target` did not end at API-ONLY, and only when nothing names them (CLOSE's rule):
+#      deleted, each journaled first (ru_w_prune).
 #   4. The config (ru_rc_config): the `edited-sha` -> the backup goes back (`restore`); the `config-sha` -> left;
 #      another sha -> a person's file, left as found; CI goes on it only when it validates first (AFTER THE INSTALL: a
 #      copy, the ONE VALIDATE RULE, step `hand`) with STOP HAND CHANGE; when it does not validate, STOP HAND CHANGE,
@@ -688,15 +701,18 @@ ru_w_check() {
   return 1
 }
 
-# THE ONE VALIDATE RULE: STEP [CONFIG] -> 0 (PASS, or API-ONLY after its third try), or 1 + REPLY (a STOP class).
-# Each try's whole output: WDIR/validate-STEP-N.out; each result into ru_w_vals ("STEP N CLASS") and, while the
-# journal is open, the journal
+# THE ONE VALIDATE RULE: STEP [CONFIG] -> 0 (PASS, or API-ONLY after its third try), 1 + REPLY (a STOP class), or 2 +
+# REPLY (A SWITCH NEEDS A FULL PASS: a switch's `pre` or `target` that stayed API-ONLY). Each try's whole output:
+# WDIR/validate-STEP-N.out; each result into ru_w_vals ("STEP N CLASS") and, while the journal is open, the journal
 ru_w_validate() {
-  local step=$1 n o rc class
+  local step=$1 n o rc class full=0 gap=$VALIDATE_GAP last
   local -a hit
   shift
-  for n in 1 2 3; do
-    (( n == 1 )) || /bin/sleep $VALIDATE_GAP
+  [[ $ru_w_kind == switch && $step == (pre|target) ]] && full=1   # by the window's kind: a rollback has a `pre` too
+  (( full )) && [[ $step == target ]] && gap=$TARGET_GAP
+  (( last = EPOCHSECONDS + TARGET_WAIT ))   # no `target` try starts later
+  for (( n = 1; ; n++ )); do
+    (( n == 1 )) || /bin/sleep $gap
     if [[ $step == post ]]; then   # the installed edit, before each try: else a person's file (never validated)
       ru_w_csha; [[ $REPLY == "$ru_w_tsha" ]] || { ru_w_hand_after $REPLY "before post-edit validate try $n"; return 3 }
     fi
@@ -713,7 +729,13 @@ ru_w_validate() {
     ru_wsay "validate ($step) try $n: $class (exit $rc; its output: $o)"
     case $class in
       (PASS) return 0 ;;
-      (API-ONLY) (( n < 3 )) || { ru_wsay "validate ($step): three API-ONLY results count as PASS (the API part reads only URLs and tokens, which a switch never changes)"; return 0 } ;;
+      (API-ONLY)
+        if (( full )) && [[ $step == target ]]; then (( EPOCHSECONDS + gap > last )) || continue
+        else (( n >= 3 )) || continue; fi
+        (( full )) || { ru_wsay "validate ($step): three API-ONLY results count as PASS (the API part reads only URLs and tokens, which a switch never changes)"; return 0 }
+        hit=(${(M)${(f)"$(<$o)"}:#  ✗ *})
+        REPLY="validate ($step) is API-ONLY in each of its $n tries (exit $rc): ${hit[1]-}"
+        return 2 ;;
       (*)
         hit=(${(M)${(f)"$(<$o)"}:#(runner-start: REFUSE *|  ✗ *)})   # an array: [1] of a scalar is its first letter
         REPLY="validate ($step) is $class (exit $rc)${hit[1]:+: $hit[1]}"
@@ -877,19 +899,27 @@ ru_w_future() {
   ru_w_enable $ru_w_bsha
 }
 
-# A held close whose gate did not pass: the builder's names that tart lists are deleted, each journaled first, and only
-# when no non-comment line of the config names it (the header). The old image is never one. A delete that fails is
-# printed and the close goes on. 3: the journal stays open
+# A held close whose gate did not pass, or whose `target` validate ended at API-ONLY (by the journal, so RECOVER decides
+# as the window): the builder's names that tart lists are deleted, each journaled first, and only when no non-comment
+# line of the config and no family's candidate or `previous` in the state names it (the header). The old image is never
+# one. A delete that fails is printed and the close goes on. 3: the journal stays open
 ru_w_prune() {
-  local n t l named
-  local -a jl have cl
+  local n t l named why="the gate did not pass it"
+  local -a jl have cl kept tv
   jl=(${(f)"$(<$WINDOW)"})
-  (( ${jl[(Ie)gate green 0]} )) && return 0
+  if (( ${jl[(Ie)gate green 0]} )); then
+    tv=(${(M)jl:#validate target *})
+    [[ ${tv[-1]-} == *' API-ONLY' ]] || return 0
+    why="no config named it: GitHub's API did not answer its validate"
+  fi
   t=$(ru_tart list --source local -q 2>/dev/null) \
     || { ru_wsay "tart list failed: the builder's names stay (delete them by hand when no config line names them)"; return 0 }
   have=(${(f)t})
   ru_w_bytes $CONFIG || { ru_wsay "cannot read $CONFIG: the builder's names stay"; return 0 }
   cl=("${(@f)REPLY}")
+  t=$(print -r -- $ru_state | $JQ -r '.families[]? | (.candidate.lines // {}), (.previous // {}) | .[]' 2>/dev/null) \
+    || { ru_wsay "jq cannot read the images the state names: the builder's names stay"; return 0 }
+  kept=(${(f)t})
   local -a names=($ru_w_work $ru_w_out)
   for l in ${(M)jl:#gate-clone *}; do [[ ${l#gate-clone } =~ '^s1-gate-[0-9]{14}$' ]] && names+=(${l#gate-clone }); done
   for n in $names; do
@@ -900,8 +930,9 @@ ru_w_prune() {
       [[ $l == *"$n"* ]] && { named=1; break }
     done
     if (( named )); then ru_wsay "$n stays: a line of $CONFIG names it"; continue; fi
+    if (( ${kept[(Ie)$n]} )); then ru_wsay "$n stays: the state names it"; continue; fi
     ru_j delete $n || return 3
-    if ru_tart delete $n > /dev/null 2>&1; then ru_wsay "deleted $n (the gate did not pass it)"
+    if ru_tart delete $n > /dev/null 2>&1; then ru_wsay "deleted $n ($why)"
     else ru_wsay "cannot delete $n (tart delete failed): delete it by hand when no config line names it"; fi
   done
 }
@@ -1185,7 +1216,12 @@ ru_window() {
   # 4. runner-enable --check
   if ! ru_w_check; then ru_w_stop "check failed" "pre-window: $REPLY"; ru_w_hold_stops; return 1; fi
   # 5. PRE-VALIDATE: the current config (the backup) as a temp copy
-  if ! ru_w_validate pre $ru_w_backup; then ru_w_stop "check failed" "pre-window $REPLY"; ru_w_hold_stops; return 1; fi
+  ru_w_validate pre $ru_w_backup
+  case $? in
+    (0) ;;
+    (2) ru_w_notnow "PRE-VALIDATE: GitHub's API did not answer (or refused the token): $REPLY"; rc=$?; (( rc == 2 )) && /bin/rm -rf -- $ru_w_dir; return $rc ;;
+    (*) ru_w_stop "check failed" "pre-window $REPLY"; ru_w_hold_stops; return 1 ;;
+  esac
   # 6. `from` (THE OWN RESTART), then the idle pair, last: from its second read on, only local writes come before
   # runner-disable
   ru_w_read_from
@@ -1285,13 +1321,15 @@ ru_window() {
   if ru_w_check; then ru_j enable-check pass || return 3
   else ru_j enable-check fail || return 3; ru_w_back $REPLY; return $?; fi
 
-  # 13. the target, as a temp copy, under the ONE VALIDATE RULE
+  # 13. the target, as a temp copy, under the ONE VALIDATE RULE (a PASS only)
   ru_w_edit $ru_w_backup $ru_w_dir/config.target.toml $out $ru_w_fsets || { ru_w_back "the config edit: $REPLY"; return $? }
   ru_w_sha $ru_w_dir/config.target.toml || { ru_w_back "cannot read $ru_w_dir/config.target.toml"; return $? }
   ru_w_tsha=$REPLY
   ru_w_validate target $ru_w_dir/config.target.toml
   rc=$?
   (( rc == 3 )) && return 3
+  # `retry` before the validate line: the journal keeps the first 900 bytes of a STOP
+  (( rc == 2 )) && { ru_w_back "GitHub's API did not answer (or refused the token) for $TARGET_WAIT s, so runscaler did not check the new image $out, and the old image stays. When the API answers, run \`runner-updater retry $fam\`: $REPLY"; return $? }
   (( rc == 0 )) || { ru_w_back $REPLY; return $? }
 
   # 14. CONFIG EDIT, under the runner lock
@@ -1343,7 +1381,7 @@ typeset -gA ru_rc_pat
     reject "($V|none)"                  verdict "$H"                       image "$I"
     tool "(golden-build|golden-emudhra|golden-gate|real-run) [0-9]+ [0-9]+ $P"
     pin-before "(none|$V $H)"           target "$T"
-    validate '(pre|target|post|recover|hand) [1-3] (PASS|API-ONLY|NON-API|UNKNOWN)'
+    validate '((pre|post|recover|hand) [1-3]|target [1-9][0-9]*) (PASS|API-ONLY|NON-API|UNKNOWN)'
     idle '(idle|skipped)'               from '([0-9]+ [0-9]+|none)'        config-sha "$H"
     backup "$P"                         disable-start ''                   disable-failed '[0-9]+'
     disable-done ''                     stopped "([0-9]+ [0-9]+ $H|none)"  pin-write "$V $H"
@@ -1802,7 +1840,7 @@ ru_recover() {
     ru_rcsay "CI is disabled (FLAG absent): RECOVER waits for the window's tools, VMs and the runner lock"
     ru_rc_quiet || return 3
   fi
-  # STEP 3: a switch's builder names, unless its gate passed and no config line names them
+  # STEP 3: a switch's builder names, by ru_w_prune's rule
   if [[ $ru_w_kind == switch ]]; then ru_w_prune || return 3; fi
   # STEP 4, then RECOVER's own TARGET (D1), then STEP 5
   ru_rc_config

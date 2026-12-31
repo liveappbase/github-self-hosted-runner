@@ -217,8 +217,8 @@
 #   the window's: FLAG (the agent's flag), REAL (tart), REALRUN, LOGDIR (golden-build's logs), TARTDIR (Tart's home:
 #                its volume's free disk, TARTDIR/vms/IMAGE's size), BIN (the installed tools: the hand lines), LOCK (the
 #                runner lock: the config edit holds it), DF DU, FLOOR_GIB (golden-build's floor), VALIDATE_GAP,
-#                CLOSE_WAIT, CLOSE_POLL, MTIME_WAIT (seconds), WINDOWS (STATEDIR/windows: the closed journals, and each
-#                window's folder ID.d), BUILDERS (the families whose builder is wired)
+#                TARGET_GAP, TARGET_WAIT, CLOSE_WAIT, CLOSE_POLL, MTIME_WAIT (seconds), WINDOWS (STATEDIR/windows: the
+#                closed journals, and each window's folder ID.d), BUILDERS (the families whose builder is wired)
 #   RECOVER's:   RECOVER_WAIT (its one bound, 75 min), RECOVER_POLL (seconds between its reads), LSOF (it reads every
 #                open file of ci's processes; runner-lock-free sets the same)
 #   the rollback window's: ROLLBACK_BOUND (2 h: a rollback that cannot start, or whose target validates UNKNOWN, is
@@ -262,6 +262,8 @@ DU=/usr/bin/du
 # golden-build's free-disk floor (release-check: one value across the scripts)
 FLOOR_GIB=200
 VALIDATE_GAP=20     # seconds between two validate tries (the ONE VALIDATE RULE)
+TARGET_GAP=60       # seconds between two tries of a switch's target validate while GitHub's API does not answer
+TARGET_WAIT=1800    # seconds a switch goes on with those tries (CI is off): 30 min; then the old image
 CLOSE_WAIT=600      # seconds the window waits for its target to run (D1: 10 min)
 CLOSE_POLL=5        # seconds between two reads of that wait
 MTIME_WAIT=10       # seconds the window waits for the clock to pass the config's mtime; further ahead: STOP
