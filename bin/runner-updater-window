@@ -42,11 +42,11 @@
 #      CI runs, with no limit; the next window then finds the base and downloads nothing. HUP, INT or TERM to this run:
 #      the same end, the window's folder goes, and the run exits 129, 130 or 143. What a killed pull leaves in Tart's
 #      tmp folder, the next tart command that is not a pull or a clone removes. ONLY A PASS waits: its failed download
-#      is a line in PULL_FAILED (`late` in it: a late one), and no pass downloads for PULL_HOLD s after it, for
-#      PULL_HOLD_LATE s after a late one: the pull by hand takes more than PULL_WAIT, and what it has on the disk
-#      already would be asked for again (no file, one it cannot read, or a time ahead of the clock: it tries); nor while
-#      another family's R1 rollback is pending (its 2-h bound runs; one that ROLLBACK FAILED holds is not). A window of
-#      any command that finds the base listed, and `retry`, remove the file.
+#      is a line in PULL_FAILED, and so is a late one of any command (`late` in it: a person now pulls by hand); no pass
+#      downloads for PULL_HOLD s after it, for PULL_HOLD_LATE s after a late one: the pull by hand takes more than
+#      PULL_WAIT, and what it has on the disk already would be asked for again (no file, one it cannot read, or a time
+#      ahead of the clock: it tries); nor while another family's R1 rollback is pending (its 2-h bound runs; one that
+#      ROLLBACK FAILED holds is not). A window of any command that finds the base listed, and `retry`, remove the file.
 #   2. START STATE: FLAG present, one runscaler running, the config installed (its mtime) before that runscaler
 #      started (whole seconds), and every family set ready on one /healthz read (a set not ready for 24 h by the core
 #      state's not_ready_since is excused). Else not now.
@@ -782,8 +782,10 @@ ru_w_base() {
     (( rc != 2 )) || late=' late' hold=$PULL_HOLD_LATE
   else t="tart does not list it after its pull"
   fi
-  if [[ $ru_w_cmd == pass ]]; then
+  if [[ $ru_w_cmd == pass || -n $late ]]; then
     ru_write $PULL_FAILED $EPOCHSECONDS$late$'\n' || ru_wsay "$PULL_FAILED cannot be written ($REPLY): the next pass tries again"
+  fi
+  if [[ $ru_w_cmd == pass ]]; then
     ru_w_nobase "the base image $base could not be downloaded: $t${late:+: $hand}: no pass tries it again for $(( hold / 3600 )) h"
   else ru_w_nobase "the base image $base could not be downloaded: $t: ${late:+$hand, then }run \`runner-updater $ru_w_cmd $ru_w_fam\` again"
   fi

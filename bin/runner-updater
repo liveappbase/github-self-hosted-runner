@@ -208,9 +208,9 @@
 #                program's output); LOCKFILE = lock (the updater lock); PROTECTED = protected (golden-prune reads it);
 #                PINDIR = pin/ (golden-build's host pins, one file per image family); WINDOW = window (the open
 #                window's journal, S3b-3's: absent when no window is open); PULL_FAILED = download-failed (one line,
-#                EPOCH or `EPOCH late`: when a pass's download of the base image failed, or was ended at its limit:
-#                bin/runner-updater-window, THE BASE); ACTIONS = actions (the updater's action journal, written only
-#                through runner-journal)
+#                EPOCH or `EPOCH late`: when a pass's download of the base image failed, or any command's was ended at
+#                its limit: bin/runner-updater-window, THE BASE); ACTIONS = actions (the updater's action journal,
+#                written only through runner-journal)
 #   FAMILIES     the host's families file (bin/runner-updater-lib, ru_families)
 #   PATH         its own, set at the top (the system folders): it never depends on the caller's PATH, so the weekly
 #                watchdog's `runner-updater status` over a non-interactive ssh runs it as the timer does
@@ -281,7 +281,7 @@ PULL_WAIT=3600      # seconds a download of the base image may run (CI is on): 6
 PULL_POLL=1         # seconds between two reads of that wait
 PULL_GRACE=10       # seconds a download that is ended has after TERM; then KILL (launchd's own is 20 s)
 PULL_HOLD=3600      # seconds no pass tries a download again after a pass's download failed: 1 h
-PULL_HOLD_LATE=86400 # the same after one that was ended at PULL_WAIT: 24 h, so a pull by hand has the time
+PULL_HOLD_LATE=86400 # the same after any command's that was ended at PULL_WAIT: 24 h, the time for a pull by hand
 PULL_FAILED=$STATEDIR/download-failed
 RECOVER_WAIT=4500   # seconds RECOVER waits (one bound, 75 min) for the window's tools, VMs and the runner lock
 RECOVER_POLL=10     # seconds between two of RECOVER's reads in that wait

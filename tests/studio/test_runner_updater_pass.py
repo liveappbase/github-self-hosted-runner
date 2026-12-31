@@ -680,6 +680,20 @@ class TestFailedDownload(unittest.TestCase):
         self.assertIn('runner-updater: pass: switched %s to ' % FAM, res.stdout)
         self.assertEqual(self.pulls(w), 1)                   # the late one
 
+    def test_a_late_download_of_a_persons_command_holds_the_passes_too(self):
+        rig = window.TestBaseBeforeCiStops
+        for cmd in ('rebuild', 'switch-now'):
+            with self.subTest(cmd=cmd):
+                w = self.win(due_win(self, rewrites=rig.FAST, win_rewrites=rig.FROM_PID))
+                self.assertEqual(w.run(cmd).returncode, 5)   # the control: a failed one leaves no record
+                self.assertFalse(os.path.exists(w.failed))
+                w.hook('pull-hook', rig.LATE)
+                self.assertEqual(w.run(cmd).returncode, 5)
+                self.assertRegex(read_text(w.failed), r'\A\d+ late\n\Z')
+                w.put('free-kib', 294 * 1048576)             # the pull by hand has used a part of the 45 GiB
+                self.not_now(w, 'its download was ended at ')
+                self.assertEqual(self.pulls(w), 2)
+
     def test_none_starts_while_the_rollback_of_another_family_is_pending(self):
         w = due_win(self, families='mac-golden tart mac-a\nfx tart mac-b\n', images={OLD: V0, OLD_B: V0, NEW_B: V2})
         s = w.u.get()
