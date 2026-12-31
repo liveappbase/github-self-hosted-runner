@@ -1,3 +1,4 @@
-# The named Node list (docs/design.md, "The named Node list"): one line per entry, <folder> <SHA-256 fingerprint> <name>.
-# No entry: GitHub's runner 2.339 and newer have only node24, whose roots are all in the Homebrew bundle. So a build of a
-# runner older than 2.339 (it has node20) ends with "FAIL a new entry".
+node20 3f034bb5704d44b2d08545a02057de93ebf3905fce721acbc730c06ddaee904e SecureSign Root CA12
+node20 4200f5043ac8590ebb527d209ed1503029fbcbd41ca1b506ec27f15ade7dac69 Secure Global CA
+node20 86a1ecba089c4a8d3bbe2734c612ba341d813e043cf9e8a862cd5c57a36bbe6b emSign ECC Root CA - G3
+node20 bef256daf26e9c69bdec1602359798f3caf71821a03e018257c53c65617f3d4a FIRMAPROFESIONAL CA ROOT-A WEB

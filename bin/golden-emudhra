@@ -812,7 +812,7 @@ report() { # FIXED (1: the fix ran; 0: a red-run copy)
   say "probe rows: $nrej rejects, $nnm not measured, $nex exempt; probe FAILs: ${#pf}"
   (( nrej )) || say "NOTE: no probe row reads 'rejects': the live probes proved nothing in this build; only the census speaks"
   say "covered: /usr/bin/curl, /usr/bin/git and /usr/bin/python3 (their bundle AND Apple's trust check they fall back to: the deny);"
-  say "  Homebrew node and openssl@3 (the Homebrew bundle); the runner's externals Node, which runs every JS action"
+  say "  Homebrew node and openssl@3 (the Homebrew bundle); the runner's externals node20/node24, which run every JS action"
   say "  (through .env: NODE_OPTIONS=--use-openssl-ca, SSL_CERT_FILE=the Homebrew bundle); Apple Security-framework"
   say "  clients: URLSession and Swift, Go on macOS, nscurl (the deny)."
   say "not covered (they carry their own roots): pip's vendored certifi, bun, Java, Rust webpki-roots, the runtimes of"
