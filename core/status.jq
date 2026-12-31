@@ -40,7 +40,9 @@ def render:
        elif $n == "HAND CHANGE" or $n == "recipe changed" or $n == "NO BASELINE" then
          what($d) + ". Next: " + as_user($u; "runner-updater rebuild \($f)")
        elif $n == "NO EVIDENCE" then what($d) + ". Next: " + as_user($u; "runner-updater retry \($f)")
-       elif $n == "NO IDLE" then what($d) + ". Next: " + as_user($u; "runner-updater switch-now \($f)")
+       elif $n == "NO IDLE" then   # `retry` when the glue says so: switch-now would meet the same failed check
+         "runner-updater retry \($f)" as $r
+         | what($d) + ". Next: " + as_user($u; if $d.hand == $r then $r else "runner-updater switch-now \($f)" end)
        elif $n == "untested jq" then
          ": \($d.jq.version // "?") at \($d.jq.path // "?") is not in core/TESTED_JQ; no new work starts. Next, in the repository: "
          + "`JQ=\($d.jq.path // "PATH") python3 -I -m unittest discover -s tests/core -t .`, then add its row to core/TESTED_JQ when they pass"
