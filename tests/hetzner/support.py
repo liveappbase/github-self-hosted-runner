@@ -1713,11 +1713,21 @@ class Pool(Sandbox):
                               capture_output=True, text=True, timeout=timeout)
 
     def s03(self, *args):
-        if args[:1] == ('real',) and os.path.exists(self.path('clock.json')):
-            # real waits for a clock past its install (a real mtime): a slow host's cell may have used up the fake
-            # clock's lead (fake_clock), and that is no clock set back
-            self.clock(max(self.clock(), int(time.time()) + 10))
-        return self.run(['bash', os.path.join(self.build, 'setup', '03-runscaler.sh')] + list(args))
+        """03-runscaler.sh ARGS. real waits for a clock past its install (03's THE START'S SECOND), so time must pass in
+        it. With the fake clock: its lead over the real one is restored (a slow host's cell may have used it up). With a
+        `sleep` of the cell's own and the real clock (tokenlib's returns at once): the real sleep, for this call."""
+        sleep, aside = self.path('stubs', 'sleep'), False
+        if args[:1] == ('real',):
+            if os.path.exists(self.path('clock.json')):
+                self.clock(max(self.clock(), int(time.time()) + 10))
+            elif os.path.exists(sleep):
+                os.rename(sleep, sleep + '.aside')
+                aside = True
+        try:
+            return self.run(['bash', os.path.join(self.build, 'setup', '03-runscaler.sh')] + list(args))
+        finally:
+            if aside:
+                os.rename(sleep + '.aside', sleep)
 
     def pool(self, *args):
         return self.run(['bash', os.path.join(self.build, 'setup', 'pool-image.sh')] + list(args))
