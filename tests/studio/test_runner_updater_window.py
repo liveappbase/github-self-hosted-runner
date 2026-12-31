@@ -361,6 +361,13 @@ def hold_runner_lock(w):
     w.sb.hold_lock(w.r.lock, name='runner-lock-holder')
 
 
+def archived(w, name, family, *lines):
+    """a closed journal in WINDOWS (an earlier window's), FAMILY's, with LINES"""
+    w.sb.write(os.path.join(w.r.statedir, 'windows', name),
+               ''.join(l + '\n' for l in ['window ' + name, 'family ' + family, 'kind switch'] + list(lines)
+                       + ['closed 1']))
+
+
 def healthz(*names):
     """one /healthz read: every set NAMES ready and idle"""
     h = json.loads(json.dumps(HEALTHZ))
@@ -379,6 +386,8 @@ HAPPY_KEYS = ['window', 'family', 'kind', 'command', 'version', 'runner-sha', 'd
               'enable-done', 'running', 'pin-rule', 'state-write', 'closed']
 
 
+NO_SHA = ("runner-updater: REFUSE no sha256 of runner %s is known (not the host pin's, not the release literal's, not one "
+          "a closed window of " + FAM + " recorded)")
 WAY_ON = ': no window; the way on: docs/operations.md, "When rebuild refuses"\n'
 
 
@@ -466,10 +475,38 @@ class TestRebuild(unittest.TestCase):
                    'golden-build: 09:30:00 DONE: %s\n' % (OLD, old, OLD))
         res = w.run()
         self.assertEqual(res.returncode, 1, res.stdout)
-        self.assertIn('runner-updater: REFUSE no sha256 of runner %s is known' % old, res.stdout)
-        self.assertTrue(res.stdout.endswith(WAY_ON), res.stdout)
+        self.assertEqual((res.stdout, res.stderr), (NO_SHA % old + WAY_ON, ''))
         self.assertEqual(w.calls('runner-disable'), [])
         self.assertIn('\n### When rebuild refuses\n', read_text(os.path.join(REPO, 'docs', 'operations.md')))
+
+    def test_the_sha_of_an_older_version_comes_from_the_familys_closed_window(self):
+        old, osha = '2.998.9', '3' * 64
+        for cmd in ('rebuild', 'switch-now'):
+            with self.subTest(cmd=cmd):
+                w = Win(self, real_build=True, s=state(on=True, images={OLD: old}))
+                w.put('guest-runner-version', old)
+                archived(w, '20261020100000-11', FAM, 'version ' + old, 'pin-write %s %s' % (old, osha))
+                # a newer journal, of another family, names the version with another sha: never that one
+                archived(w, '20261021100000-12', 'linux-tart', 'pin-write %s %s' % (old, '4' * 64))
+                res = w.ok(cmd)
+                self.assertEqual(res.stderr, '')
+                self.assertIn('switched to liveapp-mac-golden-%s (runner %s)' % (today(), old), res.stdout)
+                new = lines_of(os.path.join(w.r.statedir, 'windows', w.windows()[-1]))
+                self.assertIn('runner-sha ' + osha, new)
+                fetch = [c[4] for c in w.calls('tart') if c[:1] == ['exec'] and len(c) > 4 and 'curl' in c[4]]
+                self.assertEqual(len(fetch), 1, w.calls('tart'))
+                self.assertIn("echo '%s  /tmp/runner.tgz'" % osha, fetch[0])
+
+    def test_a_closed_window_that_does_not_give_the_sha_is_a_refuse(self):
+        old = '2.998.9'
+        for label, family, v in (('another version', FAM, '2.998.1'), ('another family', 'linux-tart', old)):
+            for cmd in ('rebuild', 'switch-now'):
+                with self.subTest(label, cmd=cmd):
+                    w = Win(self, s=state(on=True, images={OLD: old}))
+                    archived(w, '20261020100000-11', family, 'version ' + v, 'pin-write %s %s' % (v, '3' * 64))
+                    res = w.run(cmd)
+                    self.assertEqual((res.returncode, res.stdout, res.stderr), (1, NO_SHA % old + WAY_ON, ''))
+                    self.assertEqual(w.calls('runner-disable'), [])
 
     def test_no_builder_wired_for_a_studio_linux_family(self):
         w = Win(self, families='mac-golden tart mac-b\nlinux-tart tart mac-a\n')

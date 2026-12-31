@@ -658,11 +658,11 @@ ru_w_current() {
   local old v
   ru_w_lines $1 || return 2
   old=$REPLY
-  ru_w_out= ru_w_ver= ru_w_sha=
+  ru_w_fam=$1 ru_w_out= ru_w_ver= ru_w_sha=   # ru_w_sha_journals reads the family; a RECOVER before may have left another
   ru_w_version $old || { REPLY="the runner version of $old, the image $1 runs, is not known: the state has no record of it and no golden-build log in $LOGDIR names it"; return 1 }
   v=$REPLY
   ru_w_pin_read $1 && [[ $REPLY != none ]] && ru_w_pinbefore=$REPLY || ru_w_pinbefore=
-  ru_w_sha_for $v || { REPLY="no sha256 of runner $v is known (not the host pin's, not the release literal's)"; return 1 }
+  ru_w_sha_for $v || { REPLY="no sha256 of runner $v is known (not the host pin's, not the release literal's, not one a closed window of $1 recorded)"; return 1 }
   reply=($v $REPLY)
 }
 # switch-now: FAMILY -> reply = (V SHA) of the release its NO IDLE STOP holds; 1 when it holds none

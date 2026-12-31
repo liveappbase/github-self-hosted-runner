@@ -16,7 +16,7 @@ from tests.studio.test_runner_updater import config, read_text
 from tests.studio.test_runner_updater_recover import (assert_closed, assert_runs, cut, killed, n_disable, stops,
                                                       three_passes)
 from tests.studio.test_runner_updater_state import cand, fam, lines_of, state, stop
-from tests.studio.test_runner_updater_window import (FAM, KILLED, OLD, SHA0, V0, Win, hold_runner_lock, sha,
+from tests.studio.test_runner_updater_window import (FAM, KILLED, OLD, SHA0, V0, Win, archived, hold_runner_lock, sha,
                                                      stop_lines)
 
 NEW = 'liveapp-mac-golden-20261020'
@@ -778,13 +778,6 @@ class TestTwoHourBound(unittest.TestCase):
                     self.assertEqual((res.returncode, n_disable(w)), (2, n))
                 else:
                     self.assertEqual((res.returncode, n_disable(w)), (0, n + 1), res.stdout)
-
-
-def archived(w, name, family, *lines):
-    """a closed journal in WINDOWS (an earlier window's), FAMILY's, with LINES"""
-    w.sb.write(os.path.join(w.r.statedir, 'windows', name),
-               ''.join(l + '\n' for l in ['window ' + name, 'family ' + family, 'kind switch'] + list(lines)
-                       + ['closed 1']))
 
 
 class TestPinAfterARollback(unittest.TestCase):
