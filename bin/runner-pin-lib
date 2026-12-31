@@ -7,10 +7,11 @@
 #                    which stops a build and never means "no pin". A good pin is a regular file, not a symlink, of
 #                    exactly one line `VERSION SHA256`. A folder on FILE's path that exists but cannot be searched is a
 #                    bad pin too: behind it a pin would look absent (the rule of bin/runner-updater-lib's ru_reach).
-#                    FILE is absolute.
+#                    A FILE that is not an absolute path is 2 too.
 
 runner_pin() {
   local f=$1 c d=$1 bad="host pin $1 is not one line 'VERSION SHA256'"
+  [[ $f == /* ]] || { REPLY="host pin $f is not an absolute path"; return 2 }
   while [[ $d != / ]]; do
     d=${d:h}
     [[ ! -e $d && ! -L $d ]] || [[ -d $d && -x $d ]] || { REPLY="$bad ($d cannot be searched)"; return 2 }

@@ -222,6 +222,20 @@ def _symlink_pin(r):
     os.symlink(target, r.pin)
 
 
+def _dangling_pin(r):
+    os.makedirs(os.path.dirname(r.pin), exist_ok=True)
+    os.symlink(r.sb.path('elsewhere', 'nothing'), r.pin)
+
+
+def _fifo_pin(r):
+    # a good pin waits in it: only the file's kind is wrong. A reader would wait until the cleanup closes it
+    os.makedirs(os.path.dirname(r.pin), exist_ok=True)
+    os.mkfifo(r.pin)
+    fd = os.open(r.pin, os.O_RDWR | os.O_NONBLOCK)
+    r.sb.test.addCleanup(os.close, fd)
+    os.write(fd, GOOD_PIN.encode())
+
+
 def _unreadable_pin(r):
     r.write_pin(GOOD_PIN)
     os.chmod(r.pin, 0)
@@ -242,6 +256,8 @@ BAD_PINS = [
     ('a NUL byte', _pin_text('%s %s\0x\n' % (PIN_V, PIN_SHA))),
     ('an empty file', _pin_text('')),
     ('a symlink to a valid file', _symlink_pin),
+    ('a symlink to nothing', _dangling_pin),
+    ('a FIFO', _fifo_pin),
     ('unreadable', _unreadable_pin),
     ('a directory', lambda r: os.makedirs(r.pin)),
 ]
@@ -444,6 +460,28 @@ class TestPinLib(unittest.TestCase):
                 res = r.run(*args)
                 self.assertEqual((res.returncode, res.stdout), (1, 'golden-build: STOP cannot load %s\n' % r.lib))
                 self.assertEqual((r.tart(), os.listdir(r.logdir)), ([], []))
+
+    def test_a_reader_file_that_defines_no_reader_stops_with_one_line(self):
+        for args in (['--date', D], ['--print-runner']):
+            with self.subTest(args=args):
+                r = Rig(self)
+                r.sb.write(r.lib, '')
+                res = r.run(*args)
+                self.assertEqual((res.returncode, res.stdout, res.stderr),
+                                 (1, 'golden-build: STOP cannot load %s\n' % r.lib, ''))
+                self.assertEqual((r.tart(), os.listdir(r.logdir)), ([], []))
+
+    def test_a_relative_path_is_refused_at_once(self):
+        # the walk up the path ends at `/`, which a relative path never reaches: hence the time limit
+        r = Rig(self)
+        r.write_pin(GOOD_PIN)
+        ask = '. $1; runner_pin $2; rc=$?; (( rc )) && print -r -- "$rc $REPLY" || print -r -- "$rc $reply"'
+        rel = os.path.relpath(r.pin, r.sb.tmp)
+        for path, want in ((rel, '2 host pin %s is not an absolute path\n' % rel),
+                           (r.pin, '0 ' + GOOD_PIN)):   # the control: the same file by its absolute path
+            with self.subTest(path=path):
+                res = r.sb.run(['/bin/zsh', '-f', '-c', ask, 'ask', r.lib, path], timeout=20)
+                self.assertEqual((res.stdout, res.stderr), (want, ''))
 
     def test_the_locked_step_reads_no_pin(self):
         r = Rig(self)

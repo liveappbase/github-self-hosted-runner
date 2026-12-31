@@ -68,7 +68,7 @@ if [[ ${1-} != --locked ]]; then
     exit 0
   elif (( $# )); then die "usage: $usage"
   fi
-  source ${0:A:h}/runner-pin-lib 2> /dev/null || die "cannot load ${0:A:h}/runner-pin-lib"
+  source ${0:A:h}/runner-pin-lib 2> /dev/null && (( $+functions[runner_pin] )) || die "cannot load ${0:A:h}/runner-pin-lib"
   runner_pin $PINDIR/mac-golden
   case $? in
     (0) ver=$reply[1] sha=$reply[2] src=host-pin ;;
