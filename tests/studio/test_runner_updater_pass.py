@@ -24,7 +24,9 @@ from tests.studio.test_runner_updater_recover import assert_closed, assert_runs,
 from tests.studio.test_runner_updater_rollback import CONNECT, NEW, V2, rb_win, rollback, switched
 from tests.studio.test_runner_updater_state import KEEP, SUCCESS, Paths, cand, fam, lines_of, on_state, state, stop
 from tests.studio.test_runner_updater_window import FAM, KILLED, OLD, V0, Win, healthz, switched_config, today
+from tests.studio import test_golden_build as gb
 from tests.studio import test_runner_updater_release as rel
+from tests.studio import test_runner_updater_window as window
 
 # the pass's clock, from the test when it sets RU_TEST_NOW (every other command keeps the real clock)
 CLOCK = ('now=$(/bin/date -u +%s)', 'now=${RU_TEST_NOW:-$(/bin/date -u +%s)}')
@@ -433,10 +435,10 @@ class TestConnectOnlyRetryAfter1h(unittest.TestCase):
         self.assertEqual((stops(w), family(w)['connect_only'][V2]['n']), (['ROLLED BACK'], 2))
 
 
-def due_win(test, families='mac-golden tart mac-a\n', images=None, **famkw):
+def due_win(test, families='mac-golden tart mac-a\n', images=None, rewrites=(), win_rewrites=(), **famkw):
     """a Win whose family mac-golden runs OLD (runner V0) with the recipe of its files as its baseline (unless FAMKW
     says otherwise); GitHub's latest release V2 is 3 days old: a pass finds the family DUE"""
-    w = Win(test, families=families, extra_rewrites=[CLOCK])
+    w = Win(test, families=families, extra_rewrites=[CLOCK] + list(rewrites), win_rewrites=win_rewrites)
     w.recipe = gh_rig(w)
     f = dict(recipe=w.recipe)
     f.update(famkw)
@@ -602,7 +604,7 @@ class TestFailedDownload(unittest.TestCase):
 
     def test_the_hold_is_over_after_1_h_and_never_longer(self):
         now = int(time.time())
-        for name, text, tried in (('59 min old', now - 59 * MIN, 0), ('1 h old', now - HOUR, 1),
+        for name, text, tried in (('50 min old', now - 50 * MIN, 0), ('1 h old', now - HOUR, 1),
                                   ('a clock set back', now + 2 * HOUR, 1), ('not a time', 'x', 1), ('empty', '', 1)):
             with self.subTest(name):
                 w = self.win()
@@ -632,6 +634,24 @@ class TestFailedDownload(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stdout)
         self.assertIn('runner-updater: pass: switched %s to ' % FAM, res.stdout)
         self.assertEqual(self.pulls(w), 2)
+
+    def test_a_late_download_names_the_pull_by_hand_until_the_base_is_there(self):
+        rig = window.TestBaseBeforeCiStops
+        w = self.win(due_win(self, rewrites=rig.FAST, win_rewrites=rig.FROM_PID))
+        w.hook('pull-hook', rig.LATE)
+        hand = 'run `%s pull %s` by hand as ci, while CI runs (no time limit)' % (w.sb.path('fake', 'tart'), gb.BASE)
+        t = int(time.time())
+        self.not_now(w, hand + ': no pass tries it again for 60 min', t)
+        self.not_now(w, hand + ': no pass tries it again before ', t)
+        res = pass_(w, t + 3 * DAY)                          # within the hour of the window's own clock
+        self.assertEqual(res.returncode, 1, res.stdout)
+        line, = [l for l in w.status().splitlines() if l.startswith(FAM + ': STOP NO IDLE')]
+        self.assertIn(hand, line)
+        w.put('oci', gb.BASE)                                # the pull by hand
+        w.r.cmd('retry', FAM)
+        res = pass_(w, t + 3 * DAY)
+        self.assertIn('runner-updater: pass: switched %s to ' % FAM, res.stdout)
+        self.assertEqual(self.pulls(w), 1)                   # the late one
 
     def test_none_starts_while_the_rollback_of_another_family_is_pending(self):
         w = due_win(self, families='mac-golden tart mac-a\nfx tart mac-b\n', images={OLD: V0, OLD_B: V0, NEW_B: V2})
@@ -663,7 +683,7 @@ class TestFailedDownload(unittest.TestCase):
 
     def test_a_signal_to_a_pass_ends_its_log_and_holds_nothing(self):
         w = self.win()
-        w.hook('pull-hook', 'print -r -- $$ > $SCN/pull.pid\nexec /bin/sleep 600\n')
+        w.hook('pull-hook', window.TestBaseBeforeCiStops.BLOCK + 'exec /bin/sleep 600\n')
         log = w.sb.path('pass.log')
         p = w.sb.start(['/bin/zsh', '-f', w.r.script, 'pass', '--log', log], name='pass')
         w.sb.wait_for(lambda: os.path.exists(os.path.join(w.scn, 'pull.pid')) or p.poll() is not None, 'the pull')

@@ -207,9 +207,10 @@
 #                pass folder); PASSDIR = pass/ (a pass's facts, log text, /healthz reads, core state copy and each
 #                program's output); LOCKFILE = lock (the updater lock); PROTECTED = protected (golden-prune reads it);
 #                PINDIR = pin/ (golden-build's host pins, one file per image family); WINDOW = window (the open
-#                window's journal, S3b-3's: absent when no window is open); PULL_FAILED = download-failed (one line, the
-#                EPOCH a pass's download of the base image failed: bin/runner-updater-window, THE BASE); ACTIONS = actions (the updater's action
-#                journal, written only through runner-journal)
+#                window's journal, S3b-3's: absent when no window is open); PULL_FAILED = download-failed (one line,
+#                EPOCH or `EPOCH late`: when a pass's download of the base image failed, or was ended at its limit:
+#                bin/runner-updater-window, THE BASE); ACTIONS = actions (the updater's action journal, written only
+#                through runner-journal)
 #   FAMILIES     the host's families file (bin/runner-updater-lib, ru_families)
 #   PATH         its own, set at the top (the system folders): it never depends on the caller's PATH, so the weekly
 #                watchdog's `runner-updater status` over a non-interactive ssh runs it as the timer does

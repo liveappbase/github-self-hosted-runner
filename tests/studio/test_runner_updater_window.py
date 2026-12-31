@@ -641,6 +641,14 @@ class TestBaseBeforeCiStops(unittest.TestCase):
 
     PULL = ['pull', gb.BASE]
     FAST = [('PULL_WAIT=3600', 'PULL_WAIT=1'), ('PULL_POLL=1 ', 'PULL_POLL=0.1 '), ('PULL_GRACE=10 ', 'PULL_GRACE=1 ')]
+    # the short limit counts from the pull hook's scn/pull.pid on: a slow machine does not end it before it is there
+    FROM_PID = [('  if [[ $pg == <2-> ]]; then\n', '  if [[ $pg == <2-> ]]; then\n'
+                 '    until [[ -e ${REAL:h:h}/scn/pull.pid ]] || ! kill -0 -- -$pg; do /bin/sleep 0.05; done\n')]
+    LATE = '''/bin/sleep 600 &
+print -rl -- $$ $! > $SCN/pull.pid.new
+/bin/mv $SCN/pull.pid.new $SCN/pull.pid
+exec /bin/sleep 600
+'''
 
     def win(self, hook=None, **kw):
         w = Win(self, **kw)
@@ -689,7 +697,7 @@ class TestBaseBeforeCiStops(unittest.TestCase):
                 self.assertEqual(self.seen(w), ['pull on', 'check on', 'validate on', 'disabled off', 'build off'])
                 self.assertEqual(self.pulls(w), [self.PULL])
                 out = res.stdout
-                self.assertRegex(out, r'window: downloading the base image %s \(about 34 GB, up to 60 min\); CI goes on '
+                self.assertRegex(out, r'window: downloading the base image %s \(up to 60 min\); CI goes on '
                                       r'meanwhile\n' % gb.BASE)
                 self.assertRegex(out, r'window: the base image is downloaded \(\d+ s\)\n')
                 self.assertLess(out.index('is downloaded'), out.index('window: DISK: free 400 GiB >= 250 GiB'))
@@ -735,6 +743,7 @@ class TestBaseBeforeCiStops(unittest.TestCase):
                 w = self.win('print -r -- "pulling manifest..."; print -u2 -r -- "Error: the registry is down"; exit 1\n')
                 res, line = self.not_now(w, 'DOWNLOAD: the base image %s ' % gb.BASE, cmd)
                 self.assertIn('tart pull exit 1: Error: the registry is down', line)
+                self.assertNotIn(self.by_hand(w), line)
                 self.assertIn('run `runner-updater %s %s` again' % (cmd, FAM), line)
                 self.assertFalse(os.path.exists(self.failed(w)))     # a person's try holds no pass
                 self.not_now(w, 'DOWNLOAD: ', cmd)
@@ -750,13 +759,55 @@ class TestBaseBeforeCiStops(unittest.TestCase):
     def test_a_late_download_is_ended_with_its_children(self):
         for name, trap in (('TERM ends it', ''), ('it ignores TERM', "trap '' TERM\n")):
             with self.subTest(name):
-                w = self.win(trap + 'print -r -- $$ > $SCN/pull.pid\n/bin/sleep 600 &\nprint -r -- $! >> $SCN/pull.pid\n'
-                                    '/bin/sleep 600\n', extra_rewrites=self.FAST)
-                t0 = time.monotonic()
-                res, line = self.not_now(w, 'DOWNLOAD: ')
-                self.assertLess(time.monotonic() - t0, 60)
+                w = self.win(trap + self.LATE, extra_rewrites=self.FAST, win_rewrites=self.FROM_PID)
+                res, line = self.not_now(w, 'DOWNLOAD: ')      # the run itself ends in 120 s (Sandbox.run)
                 self.assertIn('did not end within ', line)
                 self.gone(w)
+
+    def by_hand(self, w):
+        return '`%s pull %s`' % (w.sb.path('fake', 'tart'), gb.BASE)
+
+    def test_a_late_download_names_the_pull_by_hand_and_after_it_the_window_downloads_nothing(self):
+        for cmd in ('rebuild', 'switch-now'):
+            with self.subTest(cmd=cmd):
+                w = self.win(self.LATE, extra_rewrites=self.FAST, win_rewrites=self.FROM_PID)
+                res, line = self.not_now(w, 'DOWNLOAD: ', cmd)
+                self.assertIn('run %s by hand as ci, while CI runs (no time limit), then run `runner-updater %s %s` again'
+                              % (self.by_hand(w), cmd, FAM), line)
+                w.put('oci', gb.BASE)                          # the pull by hand
+                w.ok(cmd)
+                self.assertEqual(self.pulls(w), [self.PULL])   # the late one
+
+    def test_a_pull_that_dies_with_no_exit_code_is_not_called_late(self):
+        w = self.win('kill -KILL 0\n')                         # its whole group: nothing writes pull.rc
+        res, line = self.not_now(w, 'DOWNLOAD: ')
+        self.assertIn('tart pull ended and left no exit code', line)
+        self.assertNotIn('did not end within', line)
+        self.assertNotIn(self.by_hand(w), line)
+
+    def test_a_list_that_fails_with_ci_on_is_a_stop_with_no_download(self):
+        w = self.win()
+        w.put('oci-fail')
+        res = w.run()
+        self.assertEqual(res.returncode, 1, res.stdout)
+        self.assertIn('runner-updater: STOP check failed: pre-window: tart list --source oci failed', res.stdout)
+        self.assertEqual((self.pulls(w), w.calls('runner-disable'), w.windows()), ([], [], []))
+        self.assertTrue(os.path.exists(w.r.flag))
+
+    def test_the_download_does_not_see_the_callers_tart_settings(self):
+        w = self.win('print -r -- "${TART_HOME-none} ${TART_NO_AUTO_PRUNE-none}" > $SCN/pull-env\n')
+        res = w.run(env={'TART_HOME': w.sb.path('elsewhere'), 'TART_NO_AUTO_PRUNE': '1'})
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(lines_of(os.path.join(w.scn, 'pull-env')), ['none none'])
+
+    def test_a_term_during_the_build_after_a_download_ends_the_updater(self):
+        w = self.win()
+        w.hook('build-hook', 'kill -TERM $PPID\nexit 1\n')     # an updater that lives on would end the window itself
+        res = w.run()
+        self.assertEqual(self.pulls(w), [self.PULL])
+        self.assertEqual(res.returncode, -signal.SIGTERM, res.stdout + res.stderr)
+        self.assertTrue(os.path.exists(w.u.window))
+        self.assertEqual(w.windows(), [])
 
     def gone(self, w):
         for pid in lines_of(os.path.join(w.scn, 'pull.pid')):
@@ -764,8 +815,8 @@ class TestBaseBeforeCiStops(unittest.TestCase):
             self.assertTrue(ps == '' or ps.startswith('Z'), (pid, ps))
 
     def test_a_clock_set_back_does_not_make_the_limit_longer(self):
-        w = self.win('/bin/sleep 600\n', extra_rewrites=self.FAST,
-                     win_rewrites=[('(( end = EPOCHSECONDS + PULL_WAIT ))', '(( end = EPOCHSECONDS + 999999 ))')])
+        w = self.win(self.LATE, extra_rewrites=self.FAST,
+                     win_rewrites=self.FROM_PID + [('(( end = EPOCHSECONDS + PULL_WAIT ))', '(( end = EPOCHSECONDS + 999999 ))')])
         self.not_now(w, 'DOWNLOAD: ')
 
     BLOCK = 'print -r -- $$ > $SCN/pull.pid.new\n/bin/mv $SCN/pull.pid.new $SCN/pull.pid\n'

@@ -37,12 +37,14 @@
 #      once. Then 1 again, on the config, the names and the date as they are now; a config with another sha is not now
 #      (the version came from the old one). A pull that fails, is late, or leaves no listed base: its whole group is
 #      ended (TERM, PULL_GRACE s, KILL) and it is not now, with a text that says DOWNLOAD (after 3 days NO IDLE, whose
-#      next step is `retry`: `switch-now` needs the same download). HUP, INT or TERM to this run: the same end, the
-#      window's folder goes, and the run exits 129, 130 or 143. What a killed pull leaves in Tart's tmp folder, the
-#      next tart command that is not a pull or a clone removes. ONLY A PASS waits: its failed download is a line in
-#      PULL_FAILED, and no pass downloads for PULL_HOLD s after it (no file, one it cannot read, or a time ahead of
-#      the clock: it tries); nor while another family's R1 rollback is pending (its 2-h bound runs; one that ROLLBACK
-#      FAILED holds is not). A download that ends well and `retry` remove the file.
+#      next step is `retry`: `switch-now` needs the same download). Tart keeps nothing of a pull that was ended, so
+#      after a LATE one (PULL_WAIT passed) that text also names the pull that can succeed: the same one by hand, while
+#      CI runs, with no limit; the next window then finds the base and downloads nothing. HUP, INT or TERM to this run:
+#      the same end, the window's folder goes, and the run exits 129, 130 or 143. What a killed pull leaves in Tart's
+#      tmp folder, the next tart command that is not a pull or a clone removes. ONLY A PASS waits: its failed download
+#      is a line in PULL_FAILED (`late` in it: a late one), and no pass downloads for PULL_HOLD s after it (no file, one
+#      it cannot read, or a time ahead of the clock: it tries); nor while another family's R1 rollback is pending (its
+#      2-h bound runs; one that ROLLBACK FAILED holds is not). A download that ends well and `retry` remove the file.
 #   2. START STATE: FLAG present, one runscaler running, the config installed (its mtime) before that runscaler
 #      started (whole seconds), and every family set ready on one /healthz read (a set not ready for 24 h by the core
 #      state's not_ready_since is excused). Else not now.
@@ -731,7 +733,7 @@ ru_w_nobase() {
 # DATE DONE (1: this call's download ran) -> 0 the base is on this host; 10 it was downloaded: step 1 again; 1 or 2:
 # ru_window's return
 ru_w_base() {
-  local t rc base at=0 other
+  local t rc base at=0 other late= hand
   local -a l
   t=$($RELBIN/golden-build describe $1 2>/dev/null)
   rc=$?
@@ -741,6 +743,7 @@ ru_w_base() {
     ru_w_hold_stops; return 1
   fi
   base=$match[1]
+  hand="run \`$REAL pull $base\` by hand as ci, while CI runs (no time limit)"
   t=$(ru_tart list --source oci -q 2>/dev/null) \
     || { ru_w_stop "check failed" "pre-window: tart list --source oci failed"; ru_w_hold_stops; return 1 }
   l=(${(f)t})
@@ -752,8 +755,11 @@ ru_w_base() {
     fi
     if [[ $ru_w_cmd == pass ]]; then
       { at=$(<$PULL_FAILED) } 2>/dev/null
-      if [[ $at =~ '^[0-9]{1,12}$' ]] && (( at <= EPOCHSECONDS && EPOCHSECONDS - at < PULL_HOLD )); then
-        ru_w_nobase "the base image is not on this host, and its download failed at $(strftime '%H:%M UTC' $at): no pass tries it again before $(strftime '%H:%M UTC' $(( at + PULL_HOLD )))"
+      [[ $at =~ '^([0-9]{1,12})( late)?$' ]] && at=$match[1] late=$match[2] || at=
+      if [[ -n $at ]] && (( at <= EPOCHSECONDS && EPOCHSECONDS - at < PULL_HOLD )); then
+        t="failed at $(strftime '%H:%M UTC' $at)"
+        [[ -z $late ]] || t="was ended at $(strftime '%H:%M UTC' $at), after $(( PULL_WAIT / 60 )) min: $hand"
+        ru_w_nobase "the base image is not on this host, and its download $t: no pass tries it again before $(strftime '%H:%M UTC' $(( at + PULL_HOLD )))"
         return $?
       fi
       other=$(print -r -- $ru_state | $JQ -r --arg f $ru_w_fam '[.families | to_entries[] | select(.key != $f and .value.r1_since != null)
@@ -761,34 +767,37 @@ ru_w_base() {
       [[ -z $other ]] || { ru_w_nobase "the base image is not on this host, and it is not downloaded while the rollback of $other is pending"; return $? }
     fi
     if ! ru_w_disk $ru_w_old $BASE_GIB; then ru_w_stop DISK $REPLY; ru_w_hold_stops; return 1; fi
-    ru_wsay "downloading the base image $base (about 34 GB, up to $(( PULL_WAIT / 60 )) min); CI goes on meanwhile"
-    at=$EPOCHSECONDS
-    if ru_w_pull $base; then
+    ru_wsay "downloading the base image $base (up to $(( PULL_WAIT / 60 )) min); CI goes on meanwhile"
+    at=$EPOCHSECONDS late=
+    ru_w_pull $base
+    rc=$?
+    if (( rc == 0 )); then
       ru_wsay "the base image is downloaded ($(( EPOCHSECONDS - at )) s)"
       /bin/rm -f -- $PULL_FAILED
       return 10
     fi
     t=$REPLY
+    (( rc != 2 )) || late=' late'
   else t="tart does not list it after its pull"
   fi
   if [[ $ru_w_cmd == pass ]]; then
-    ru_write $PULL_FAILED $EPOCHSECONDS$'\n' || ru_wsay "$PULL_FAILED cannot be written ($REPLY): the next pass tries again"
-    ru_w_nobase "the base image $base could not be downloaded: $t: no pass tries it again for $(( PULL_HOLD / 60 )) min"
-  else ru_w_nobase "the base image $base could not be downloaded: $t: run \`runner-updater $ru_w_cmd $ru_w_fam\` again"
+    ru_write $PULL_FAILED $EPOCHSECONDS$late$'\n' || ru_wsay "$PULL_FAILED cannot be written ($REPLY): the next pass tries again"
+    ru_w_nobase "the base image $base could not be downloaded: $t${late:+: $hand}: no pass tries it again for $(( PULL_HOLD / 60 )) min"
+  else ru_w_nobase "the base image $base could not be downloaded: $t: ${late:+$hand, then }run \`runner-updater $ru_w_cmd $ru_w_fam\` again"
   fi
 }
-# BASE -> 0, or 1 + REPLY; a HUP, INT or TERM meanwhile ends this run. The pull runs in a process group of its own, which
-# only bash's `set -m` gives with no terminal; bash ends at once (its trap: a signal never ends it before it named the
-# group), and pull.rc says that the pull ended, and how
+# BASE -> 0; 1 + REPLY; 2 + REPLY: PULL_WAIT passed. A HUP, INT or TERM meanwhile ends this run. The pull runs in a
+# process group of its own, which only bash's `set -m` gives with no terminal; bash ends at once (its trap: a signal
+# never ends it before it named the group), and pull.rc says that the pull ended, and how
 ru_w_pull() {
-  local pg sig= rc= n=0 end o=$ru_w_dir/pull
+  local pg sig= rc= n=0 end late= o=$ru_w_dir/pull
   (( end = EPOCHSECONDS + PULL_WAIT ))
   trap 'sig=129' HUP; trap 'sig=130' INT; trap 'sig=143' TERM   # recorded: the loop ends the pull
   pg=$(/bin/bash -c 'trap : HUP INT TERM; set -m; o=$1; shift; { "$@" > $o.out 2>&1; echo $? > $o.rc; } < /dev/null > /dev/null 2>&1 & echo $!' \
          bash $o /usr/bin/env -i HOME=${TARTDIR:h} PATH=/usr/bin:/bin:/usr/sbin:/sbin $REAL pull $1 2>/dev/null)
   if [[ $pg == <2-> ]]; then
     while [[ -z $sig && ! -s $o.rc ]] && kill -0 -- -$pg 2>/dev/null; do
-      (( EPOCHSECONDS < end && n++ < PULL_WAIT / PULL_POLL )) || break   # both: a clock set back is no longer wait
+      (( EPOCHSECONDS < end && n++ < PULL_WAIT / PULL_POLL )) || { late=1; break }   # both: a clock set back is no longer wait
       /bin/sleep $PULL_POLL
     done
     [[ ! -s $o.rc ]] || rc=$(<$o.rc)
@@ -808,7 +817,10 @@ ru_w_pull() {
   trap - HUP INT TERM
   [[ $rc != 0 ]] || return 0
   if [[ $pg != <2-> ]]; then REPLY="tart pull could not start"
-  elif [[ -z $rc ]]; then REPLY="tart pull did not end within $(( PULL_WAIT / 60 )) min"
+  elif [[ -z $rc && -n $late ]]; then
+    REPLY="tart pull did not end within $(( PULL_WAIT / 60 )) min, and the next try starts from zero"
+    return 2
+  elif [[ -z $rc ]]; then REPLY="tart pull ended and left no exit code"
   else ru_w_why tart $o.out; ru_w_clean "tart pull exit $rc: $REPLY"
   fi
   return 1
