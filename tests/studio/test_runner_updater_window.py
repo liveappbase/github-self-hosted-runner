@@ -26,7 +26,7 @@ import time
 import unittest
 from unittest import mock
 
-from tests.studio.support import bad_name, group_gone
+from tests.studio.support import REPO, bad_name, group_gone
 from tests.studio.test_runner_updater import BACKGROUND, FIX, HEALTHZ, IMG, IMG2, P, Rig, config, proc_line, read_text
 from tests.studio.test_runner_updater_state import Paths, fam, lib_run, lines_of, state, stop
 from tests.studio import test_golden_build as gb
@@ -363,6 +363,9 @@ HAPPY_KEYS = ['window', 'family', 'kind', 'command', 'version', 'runner-sha', 'd
               'enable-done', 'running', 'pin-rule', 'state-write', 'closed']
 
 
+WAY_ON = ': no window; the way on: docs/operations.md, "When rebuild refuses"\n'
+
+
 class TestRebuild(unittest.TestCase):
     """`rebuild mac-golden`: ONE window that builds the family's CURRENT runner version anew (the old image's version:
     the state's record, else golden-build's log), with the idle pair, and closes on the new image."""
@@ -433,7 +436,24 @@ class TestRebuild(unittest.TestCase):
         self.assertEqual(res.returncode, 1, res.stdout)
         self.assertIn('runner-updater: REFUSE the runner version of %s, the image %s runs, is not known' % (OLD, FAM),
                       res.stdout)
+        self.assertTrue(res.stdout.endswith(WAY_ON), res.stdout)
         self.assertEqual(w.calls('runner-disable'), [])
+
+    def test_an_image_of_an_older_literal_with_no_pin_is_refused_and_the_line_names_the_way_on(self):
+        # a hand-built image of the last release, whose literal named another runner: its log has the version, nothing
+        # has the sha256. The control: test_rebuild_adopts_the_version_golden_build_logged_for_a_hand_built_image
+        old = '2.998.9'
+        self.assertNotIn(old, (V0, V2))
+        w = Win(self, s=state(on=True))
+        w.sb.write(os.path.join(w.r.logdir, 'golden-20261001.log'),
+                   'golden-build: 09:00:00 start: %s from BASE, runner %s (release literal)\n'
+                   'golden-build: 09:30:00 DONE: %s\n' % (OLD, old, OLD))
+        res = w.run()
+        self.assertEqual(res.returncode, 1, res.stdout)
+        self.assertIn('runner-updater: REFUSE no sha256 of runner %s is known' % old, res.stdout)
+        self.assertTrue(res.stdout.endswith(WAY_ON), res.stdout)
+        self.assertEqual(w.calls('runner-disable'), [])
+        self.assertIn('\n### When rebuild refuses\n', read_text(os.path.join(REPO, 'docs', 'operations.md')))
 
     def test_no_builder_wired_for_a_studio_linux_family(self):
         w = Win(self, families='mac-golden tart mac-b\nlinux-tart tart mac-a\n')

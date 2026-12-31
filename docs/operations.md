@@ -17,7 +17,7 @@ Never run `runner doctor --fix` or a second `runner run` while the agent is enab
 
 ## Rebuilding the image
 
-When: the host moved onto a release that pins a new runner or base image (README, "Update", step 6). While the updater is ON, `/Users/ci/bin/runner-updater rebuild mac-golden` is that rebuild ("The switch window"), never a hand golden-build. With either `disable-update` value, the runner in the image does not keep itself current ([../config/config.toml.example](../config/config.toml.example)), so this rebuild is the only dependable way a new runner reaches the jobs.
+When: the host moved onto a release that pins a new runner or base image (README, "Update", step 6). These steps are for a host whose updater is OFF or not installed. While it is ON, never run golden-build by hand: `/Users/ci/bin/runner-updater rebuild mac-golden` ("The switch window") builds on the new base image, but with the runner version the image has now, and a newer runner comes with the updater's own switch. With either `disable-update` value, the runner in the image does not keep itself current ([../config/config.toml.example](../config/config.toml.example)), so a new image is the only dependable way a new runner reaches the jobs.
 
 - Is the image behind? Compare a job log's `Current runner version` with the newest release of actions/runner.
 - The deadline: `gh api repos/<owner>/<repo>/actions/runners/deprecations/<version>` prints `runtime_deprecates_at`.
@@ -216,7 +216,7 @@ Its exit: 0; 1 when RECOVER or a window held a STOP or left its journal open, or
 | `NO EVIDENCE` | none: a later success accepts; `retry FAMILY` clears it and accepts nothing |
 | `PINNED RUNNER RETIRED` | none to run: it clears itself when a newer runner release's switch window closes on the family with the newer image running |
 | `NO IDLE` | `switch-now FAMILY` |
-| `NO BASELINE`, `recipe changed`, `HAND CHANGE` | `rebuild FAMILY` |
+| `NO BASELINE`, `recipe changed`, `HAND CHANGE` | `rebuild FAMILY` (it builds the runner version the family has now; if it refuses: "When rebuild refuses" below) |
 | `CI DISABLED`, `POOL DOWN` | `/Users/ci/bin/runner-enable` by hand (the pass clears both once CI runs) |
 | `DISK` | free disk ("Disk") |
 
@@ -224,7 +224,7 @@ Its exit: 0; 1 when RECOVER or a window held a STOP or left its journal open, or
 
 `runner-updater rebuild FAMILY` and `runner-updater switch-now FAMILY`, as ci, each run ONE switch window (a pass runs the same window for a due release): the family's sets go from the image they run (the old image) to a new image its builder makes. Only `mac-golden` has a builder in this release (golden-build); for another family the command says "no builder wired". Both run only while the updater is ON, and wait for the updater lock.
 
-- `rebuild FAMILY` builds the family's CURRENT runner version again: the version of the old image (the updater's record of it, else the version golden-build's log printed for it). It refuses when it cannot tell that version, or knows no sha256 for it (the host pin's or the release literal's). It is the rehearsal of a switch, and the way to answer HAND CHANGE.
+- `rebuild FAMILY` builds the family's CURRENT runner version again: the version of the old image (the updater's record of it, else the version golden-build's log printed for it). It never brings a newer runner. It refuses when it cannot tell that version, or knows no sha256 for it (the host pin's, the release literal's, or one a closed window of the family recorded): "When rebuild refuses" below. It is the rehearsal of a switch, and the way to answer HAND CHANGE.
 - `switch-now FAMILY` is the same window with no idle wait, and it says so: runner-disable then drains every set at once: running jobs get up to the drain-timeout to finish, and the jobs still running then are stopped. Its release is the one the family's `NO IDLE` STOP holds, else the current version, as `rebuild`.
 
 Before it disables CI, the window checks, and on any failure changes nothing (no runner-disable, no drain): the family's sets name one image, that image is on the host, today's output does not exist yet (golden-build makes one image a day), the host pin is absent or one line; CI is enabled, runscaler runs and started after the config was installed, and the family's sets are ready; the free disk is at least golden-build's floor (200 GiB) plus the old image's size; `runner-enable --check` passes; the current config validates (`runner-start validate` on a copy). Then it notes which runscaler it will stop. Last comes the idle pair (rebuild only): two `/healthz` reads, 3 s apart, every set idle; after it, nothing but runner-disable touches the host. CI disabled, runscaler not running or a set not idle: "not now", exit 5, nothing changed; run it again later, or `switch-now`.
@@ -237,6 +237,15 @@ A hand edit after the window installed its new config (while it validates it, or
 A config whose modification time is more than 10 s ahead of the clock (clock skew, or a `touch` by hand) cannot be proven read: `STOP check failed`, the file as found is kept in the window's folder (`config.found.toml`), the config the window started from goes back, and CI is enabled on it. When runner-enable refuses, or runscaler does not start in 10 min, the window disables CI once, puts the old config back and enables again; when that fails too, it is `STOP POOL DOWN`, CI stays down on the host, and the line names what to run by hand. Free disk below the floor is `STOP DISK`: free disk, then run the window again. The host pin, when the window closes, names the runner version of the image the config runs; when that version is not known, the pin is removed and `status` says `none`.
 
 Its files: the open journal `/Users/ci/.local/state/runner-updater/window`; each closed one, and each window's folder (the copy of the config it started from, the validate outputs, the build's and the gate's output), in `/Users/ci/.local/state/runner-updater/windows/`. An interrupted window (a kill, a crash, a restart) leaves its journal open: the next run ends it with RECOVER (below). Do not delete the journal: RECOVER reads it.
+
+### When rebuild refuses
+
+`REFUSE no sha256 of runner V is known` or `REFUSE the runner version of IMAGE … is not known`: nothing changed, and running it again gives the same answer. The usual cause: the image was built by hand on an older release, and this release's literal names another runner. The updater then cannot build that image's runner again, so put in an image with this release's runner by hand, once. As ci:
+
+1. `/Users/ci/bin/runner-updater off`. It also removes the host pins, so golden-build uses the release's runner.
+2. "Rebuilding the image" above, steps 1–5.
+3. `/Users/ci/bin/runner-updater on`.
+4. When the date in UTC (`date -u`) is later than the date in the new image's name: `/Users/ci/bin/runner-updater rebuild mac-golden`. It now finds the version in golden-build's log of step 2 and the sha256 in the release. The accept of the image it builds, after up to 72 h of jobs, writes the recipe baseline; until then the updater switches to no newer runner.
 
 ## RECOVER: an interrupted window
 

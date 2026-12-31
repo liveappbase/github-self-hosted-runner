@@ -111,7 +111,8 @@
 #   rebuild FAMILY     ONE switch window (bin/runner-updater-window, ru_window: its header has the order, the journal
 #            and the STOPs) that builds FAMILY's CURRENT runner version anew: the version of the image its sets run
 #            (the state's image record, else the version golden-build's log printed for it; else REFUSE), its sha256
-#            the host pin's or the release literal's (else REFUSE), with the idle pair. It is the D10 rehearsal and the
+#            the host pin's, the release literal's or a closed window's (else REFUSE). It never brings a newer runner.
+#            Both REFUSEs name the way on (docs/operations.md, "When rebuild refuses"). With the idle pair. It is the D10 rehearsal and the
 #            recipe baseline's path: the candidate keeps the recipe it was built with, and its ACCEPT writes it. Only the families of BUILDERS have a builder wired: another is "no builder wired".
 #   switch-now FAMILY  the same window with no idle pair (D5 NO IDLE's override), and it says so; its release is the
 #            one FAMILY's NO IDLE STOP holds (its version and sha256), else FAMILY's current version (as rebuild).
@@ -528,7 +529,7 @@ do_window() {
           ru_w_stop "check failed" "pre-window: $REPLY"
           ru_w_hold_stops
           exit 1 ;;
-      (*) refuse "$REPLY: no window" ;;
+      (*) refuse "$REPLY: no window; the way on: docs/operations.md, \"When rebuild refuses\"" ;;
     esac
   fi
   # the recipe it builds with (bin/runner-updater-release, rl_recipe), kept in the candidate: its ACCEPT writes the
