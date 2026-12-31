@@ -609,7 +609,7 @@ PROCFS=/proc
 STATE=$HOME/.local/state/runner-updater; J=$STATE/window; WINDOWS=$STATE/windows; KEEPP=$R/config.toml.prev; CORE=$B/core
 CORECOPY=$STATE/pass/state.json   # THE CORE STATE COPY (the header): the updater's, written before its switch; up's idle pair reads it
 # What 03 runs, and what it installs from ~/build before it validates, by sha256 (the header says why).
-PINS="$S03=f7ac28825ded029f7ae5178912a35048b027e248fe657ff5106b26d740fec64f
+PINS="$S03=f1432bd5d16f8f72baab5596a60ef4c580e119a71fecd1af2fd95d8580677ef2
 $B/bin/runner-start=768964c1a4b03ef3efec963f6076f3129e14c11a1b79d5b649f18cd5f194fac6
 $B/bin/pool-ready=b0bdac8b19f4e70c130a6bb7f4cac2507b9211c7c103d6be7a70c03706e32d71
 $B/bin/validate-class=08fc9691e1d34ff941a8e0c3e965509486e8d24423609ca3fc4413e49d0bac69

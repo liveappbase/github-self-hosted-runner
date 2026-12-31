@@ -1053,6 +1053,11 @@ def act(a):
         while int(time.time()) <= t:
             time.sleep(0.02)
         event('tick %d' % int(time.time()))
+    elif a.startswith('clock-install:'):   # the fake clock is N seconds past config.toml's mtime (0: its own second)
+        c = load('clock.json')
+        c['now'] = int(os.stat(os.path.join(os.path.dirname(LOG), 'config.toml')).st_mtime) + int(a.split(':', 1)[1])
+        save('clock.json', c)
+        event('clock %d' % c['now'])
     elif a == 'kill':                      # SIGKILL pool-image.sh's own process group, and nothing else
         g = os.getpgid(0)
         with open('/proc/%d/cmdline' % g, 'rb') as f:
@@ -1706,6 +1711,10 @@ class Pool(Sandbox):
                               capture_output=True, text=True, timeout=timeout)
 
     def s03(self, *args):
+        if args[:1] == ('real',) and os.path.exists(self.path('clock.json')):
+            # real waits for a clock past its install (a real mtime): a slow host's cell may have used up the fake
+            # clock's lead (fake_clock), and that is no clock set back
+            self.clock(max(self.clock(), int(time.time()) + 10))
         return self.run(['bash', os.path.join(self.build, 'setup', '03-runscaler.sh')] + list(args))
 
     def pool(self, *args):
@@ -1832,7 +1841,8 @@ class Pool(Sandbox):
         serve (runner-start from now on: hzlib.shown), busy (/healthz turns busy), edit-config (a hand edit: a
         comment), hand-file (a person installs another file: the main set's max-runners 3 -> 2), put-prev (a person
         puts config.toml.prev back as config.toml), edit-staged, edit-rollback (back's STAGED), edit-prev
-        (config.toml.prev: a comment line), edit-prev-value (a value of it: the main set's max-runners 3 -> 2), edit-prev-image (another image in its runner-image lines), tick (wait for the next second of the REAL clock), probe-lock (is the updater lock
+        (config.toml.prev: a comment line), edit-prev-value (a value of it: the main set's max-runners 3 -> 2), edit-prev-image (another image in its runner-image lines), tick (wait for the next second of the REAL clock),
+        clock-install:N (the fake clock is set to N seconds past config.toml's mtime), probe-lock (is the updater lock
         held?), kill (SIGKILL of the unattended run's process group: its holder and pool-image.sh), kill-updater
         (SIGKILL of the runner-updater run the hooked command is a child of: a kill at a boundary of the apply step),
         count-shows (as
