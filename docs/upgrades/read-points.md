@@ -77,7 +77,7 @@ checks GitHub's API before the Tart image (cmd/runner/cmd_validate.go).
 |---|---|---|---|
 | cmd/runner/cmd_validate.go, cmd/runner/scaleset.go | `  ✗ scaleset[N] "…" GitHub API: ` (api_re), `  ✗ (config: \|global config: \|scale set collection: \|scaleset[N] "…": )` (config_re), `  ✓ … GitHub API is reachable; scale set registered`, `All checks passed.`; exit 1 on any failure | bin/validate-class (classes PASS / API-ONLY / NON-API / UNKNOWN; zsh copy AND linux-docker/bin bash copy) | a failure reads as PASS (SHARED via the shared fixtures) |
 | cmd/runner/tart_guests.go | `  ✓ scaleset[N] "…" Tart guest: <os>`, `  ✗ scaleset[N] "…" Tart image check: `, `  ✗ detect guest OS of Tart image`, `  - … detected at startup (image not pulled; …)`, the macOS min-runners / pool-size lines | bin/validate-class; steps.zsh m3 (one guest line per set) | |
-| cmd/runner/scaleset.go | the API probe timeout (5 s) and the CONFIGURED group probe | the three-API-ONLY = PASS rule | API-ONLY rate |
+| cmd/runner/scaleset.go | the API probe timeout (5 s) and the CONFIGURED group probe | the three-API-ONLY = PASS rule; a switch's full pass (bin/runner-updater-window: at `pre` and `target` API-ONLY is no PASS) | API-ONLY rate; how long a switch waits |
 | cmd/runner/main.go | exit codes 1/0; `run` fails at start on a detection or macOS min/pool error (stderr) | bin/runner-start, runner-start.err | |
 
 ### 4. Interfaces (any change in the named place = a person's step)

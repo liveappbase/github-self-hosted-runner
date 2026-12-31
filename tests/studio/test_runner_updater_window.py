@@ -30,6 +30,7 @@ from tests.studio.support import bad_name, group_gone
 from tests.studio.test_runner_updater import BACKGROUND, FIX, HEALTHZ, IMG, IMG2, P, Rig, config, proc_line, read_text
 from tests.studio.test_runner_updater_state import Paths, cand, fam, lib_run, lines_of, state, stop
 from tests.studio import test_golden_build as gb
+from tests.studio import test_runner_enable as enable_rig
 
 FAM = 'mac-golden'
 OLD = IMG                      # liveapp-mac-golden-20261001: the image the family runs
@@ -745,14 +746,6 @@ class TestAfterDisable(unittest.TestCase):
         self.assertIn('\n%s: STOP check failed (runner %s): %s' % (FAM, V0, text), w.status())
         return res
 
-    def test_the_runner_lock_held_at_the_config_edit_says_held(self):
-        # zsystem flock -t 0 returns 1 on a held lock (measured): the window read it as "cannot take"; with -t 0.01 it
-        # returns 2, and the text names who holds it (S3b-5 A8)
-        w = Win(self)
-        hold_runner_lock(w)
-        self.back(w, 'the runner lock %s is held: runscaler, an install, wall-check, golden-build or golden-gate is '
-                     'running' % w.r.lock)
-
     def test_the_build_fails(self):
         w = Win(self)
         w.put('build-fail')
@@ -872,6 +865,7 @@ class TestSwitchNeedsAFullPass(unittest.TestCase):
                 self.assertTrue(line.startswith('runner-updater: %s %s: not now: PRE-VALIDATE: ' % (cmd, FAM)), line)
                 self.assertIn(self.API, line)            # the validate line: an expired token reads as API-ONLY too
                 self.assertTrue(line.endswith('; nothing changed'), line)
+                self.assertNotIn('validate-pre-', res.stdout)   # its folder goes: no line names a file in it
                 self.assertEqual(len(w.validates()), 3)
                 self.assertEqual((w.calls('runner-disable'), w.builds(), os.path.exists(w.u.window)), ([], [], False))
                 self.assertEqual(os.listdir(os.path.join(w.r.statedir, 'windows')), [])   # its folder went
@@ -885,6 +879,14 @@ class TestSwitchNeedsAFullPass(unittest.TestCase):
         self.assertIn('runner-updater: STOP NO IDLE: PRE-VALIDATE: ', res.stdout)
         self.assertEqual([s['stop'] for s in w.family()['stops']], ['NO IDLE'])
         self.assertEqual(w.calls('runner-disable'), [])
+        d, = os.listdir(os.path.join(w.r.statedir, 'windows'))       # a held STOP keeps the folder: its validate outputs
+        self.assertIn('validate-pre-3.out', os.listdir(os.path.join(w.r.statedir, 'windows', d)))
+        # `switch-now` needs the same validate, so it is not the way out: `retry` is, and the next pass tries again
+        line, = [l for l in w.status().splitlines() if l.startswith(FAM + ': STOP NO IDLE')]
+        self.assertTrue(line.endswith('. Next: `runner-updater retry %s`' % FAM), line)
+        self.assertNotIn('switch-now', line)
+        self.assertIn('cleared NO IDLE', w.r.cmd('retry', FAM).stdout)
+        self.assertEqual(w.family()['stops'], [])
 
     def test_control_a_pass_at_the_third_pre_try_goes_on(self):
         w = Win(self)
@@ -914,7 +916,9 @@ class TestSwitchNeedsAFullPass(unittest.TestCase):
         self.assertIn(self.API, stop_line)
         self.assertEqual({l.split()[-1] for l in self.tries(w, 'target')}, {'API-ONLY'})
         # the name to use is in the journal's STOP line too: RECOVER holds a STOP again from it, cut at 900 bytes
-        self.assertIn('`runner-updater retry %s`' % FAM, w.value('stop'))
+        self.assertIn('`runner-updater retry %s`, then `runner-updater rebuild %s` again' % (FAM, FAM), w.value('stop'))
+        n = len(self.tries(w, 'target'))
+        self.assertRegex(stop_line, r' in each of its %d tries in \d+ s \(exit 1\): ' % n)
         self.assertEqual((w.config_now(), os.path.exists(w.r.flag)), (w.pre, True))
         self.assertEqual([e[2] for e in w.enables()], [sha(w.pre)])
         self.assertNotIn('edited-sha', w.keys())         # no config named the image
@@ -961,6 +965,32 @@ class TestSwitchNeedsAFullPass(unittest.TestCase):
                 self.assertEqual((len(w.validates()), w.config_now()), (6, w.pre))
                 self.assertTrue(os.path.exists(os.path.join(w.vms, 'liveapp-mac-golden-' + today())))
 
+    def test_past_the_limit_a_window_of_a_due_release_names_retry_alone(self):
+        held = stop(FAM, 'NO IDLE', version=V2, detail={'text': 'x', 'sha': SHA2})
+        w = Win(self, extra_rewrites=[('TARGET_WAIT=1800', 'TARGET_WAIT=0')],
+                s=state(on=True, families={FAM: fam(stops=[held])}, images={OLD: V0}))
+        w.validate('api', call=2)
+        res = w.run('switch-now')
+        line, = stop_lines(res.stdout)
+        self.assertIn('`runner-updater retry %s`; the next pass starts a new window: ' % FAM, line)
+
+    def test_a_clock_set_back_does_not_make_the_wait_longer(self):
+        # the time of the last try, as a clock set back after the first try leaves it: far away
+        w = Win(self, extra_rewrites=[('TARGET_WAIT=1800', 'TARGET_WAIT=1')],
+                win_rewrites=[('(( last = EPOCHSECONDS + TARGET_WAIT ))', '(( last = EPOCHSECONDS + 999999 ))')])
+        w.validate('api')
+        w.validate('pass', call=1)
+        self.assertEqual(w.run().returncode, 1)
+        self.assertEqual(len(self.tries(w, 'target')), 11)           # 1 s / 0.1 s + 1
+
+    def test_each_step_sleeps_its_own_gap(self):
+        w = Win(self, extra_rewrites=[('VALIDATE_GAP=0', 'VALIDATE_GAP=7'), ('TARGET_GAP=0.1', 'TARGET_GAP=9')],
+                win_rewrites=[('/bin/sleep $gap', 'print -r -- "$step $gap" >> $ru_w_dir/gaps')])
+        for n in (1, 3, 5):                              # pre: 1, 2; target: 3, 4; post: 5, 6
+            w.validate('api', call=n)
+        w.ok()
+        self.assertEqual(w.output('gaps'), ['pre 7', 'target 9', 'post 7'])
+
     def test_control_three_api_only_on_a_persons_file_still_enable_ci_on_it(self):
         w = Win(self)
         w.hook('check-hook.2', 'print -r -- "# a hand edit" >> %s\n' % w.r.config)
@@ -969,6 +999,165 @@ class TestSwitchNeedsAFullPass(unittest.TestCase):
         w.run()
         self.assertEqual(self.tries(w, 'hand'), ['validate hand %d API-ONLY' % n for n in (1, 2, 3)])
         self.assertEqual([e[2] for e in w.enables()], [sha(w.pre + b'# a hand edit\n')])
+
+
+class TestTargetHoldsTheRunnerLock(unittest.TestCase):
+    """From before the first `target` try to the end of the config edit the window holds the runner lock, so a person's
+    runner-enable is refused, as during a build; the lock is free before the window's own runner-enable. CI turned on by
+    hand all the same (FLAG written without runner-enable), or a lock that somebody holds: STOP HAND CHANGE, with ONE
+    runner-disable in the window, no runner-enable and the config untouched."""
+
+    def hands_off(self, w, res):
+        """the window ended with HAND CHANGE and touched nothing more"""
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        line, = stop_lines(res.stdout)
+        self.assertTrue(line.startswith('runner-updater: STOP HAND CHANGE: '), line)
+        self.assertEqual((len(w.calls('runner-disable')), w.enables(), w.config_now()), (1, [], w.pre))
+        self.assertNotIn('edited-sha', w.keys())
+        return line
+
+    def flag_wins(self, w, tries, image):
+        res = w.run()
+        self.hands_off(w, res)
+        self.assertTrue(os.path.exists(w.r.flag))
+        self.assertFalse(os.path.exists(w.u.window), res.stdout)      # closed: CI is on, there is nothing to recover
+        self.assertEqual([s['stop'] for s in w.family()['stops']], ['HAND CHANGE'])
+        self.assertEqual(len(w.validates()) - 1, tries)
+        self.assertEqual(os.path.exists(os.path.join(w.vms, 'liveapp-mac-golden-' + today())), image)
+
+    def test_flag_before_the_first_try(self):
+        w = Win(self)
+        w.hook('check-hook.2', ': > %s\n' % w.r.flag)
+        self.flag_wins(w, tries=0, image=True)
+
+    def test_flag_between_two_tries(self):
+        w = Win(self, win_rewrites=[('/bin/sleep $gap', ': > $FLAG')])
+        w.validate('api', call=2)
+        self.flag_wins(w, tries=1, image=False)
+
+    def test_flag_during_the_try_that_passes(self):
+        w = Win(self)
+        w.validate('api', call=2)
+        w.hook('validate-hook.3', ': > %s\n' % w.r.flag)
+        self.flag_wins(w, tries=2, image=True)
+
+    def test_flag_at_the_limit(self):
+        w = Win(self, extra_rewrites=[('TARGET_WAIT=1800', 'TARGET_WAIT=0')])
+        w.validate('api', call=2)
+        w.hook('validate-hook.2', ': > %s\n' % w.r.flag)
+        self.flag_wins(w, tries=1, image=False)
+
+    def test_the_real_runner_enable_is_refused_in_the_wait(self):
+        w = Win(self)
+        e = enable_rig.Rig(self)
+        text = read_text(e.script)
+        for old, new in (('FLAG=' + e.flag, 'FLAG=' + w.r.flag), ('LOCK=' + e.lock, 'LOCK=' + w.r.lock),
+                         ('LOCKFREE=' + e.sb.path('fake', 'runner-lock-free'),
+                          'LOCKFREE=' + os.path.join(w.tools, 'runner-lock-free'))):       # the REAL one
+            self.assertIn(old + '\n', text)
+            text = text.replace(old + '\n', new + '\n')
+        w.sb.write(e.script, text)
+        said = w.sb.path('person.out')
+        w.validate('api', call=2)
+        w.hook('validate-hook.2', '/bin/zsh -f %s > %s 2>&1\nprint -r -- "rc $?" >> %s\n' % (e.script, said, said))
+        w.ok()
+        self.assertEqual(lines_of(said), ['runner-enable: REFUSE the runner lock is not free (held): runscaler, an '
+                                          'install, wall-check, golden-build or golden-gate is running', 'rc 1'])
+        self.assertEqual((len(w.calls('runner-disable')), len(w.enables())), (1, 1))
+        self.assertEqual(w.config_now(), switched_config(w.pre, 'liveapp-mac-golden-' + today()))
+        os.remove(w.r.flag)                              # the control: the same script writes FLAG once the lock is free
+        res = w.sb.run(['/bin/zsh', '-f', e.script])
+        self.assertEqual((res.returncode, os.path.exists(w.r.flag)), (0, True), res.stdout + res.stderr)
+
+    def test_the_lock_is_free_at_the_windows_own_runner_enable(self):
+        # a child that validate leaves behind has the window's open files: it must not keep the lock
+        child = '/bin/sleep 4 > /dev/null 2>&1 &!\n'
+        for name, kinds in (('pass', ('api', 'pass')), ('limit', ('api',)), ('non-api', ('api', 'nonapi')),
+                            ('unknown', ('api', 'unknown'))):
+            with self.subTest(end=name):
+                w = Win(self, extra_rewrites=[('TARGET_WAIT=1800', 'TARGET_WAIT=0')] if name == 'limit' else [])
+                for n, kind in enumerate(kinds, 2):
+                    w.validate(kind, call=n)
+                w.hook('validate-hook.2', child + '/bin/zsh -f %s/runner-lock-free > %s/in-the-wait\n' % (w.tools, w.scn))
+                w.hook('enable-hook.1', '/bin/zsh -f %s/runner-lock-free > %s/at-enable\n' % (w.tools, w.scn))
+                w.run()
+                self.assertEqual(lines_of(os.path.join(w.scn, 'in-the-wait')), ['held'])
+                self.assertEqual(lines_of(os.path.join(w.scn, 'at-enable')), ['free'])
+                self.assertEqual((len(w.calls('runner-disable')), len(w.enables())), (1, 1))
+
+    def test_a_kill_in_the_wait_frees_the_lock(self):
+        w = Win(self)
+        w.validate('api', call=2)
+        w.hook('validate-hook.2', '/bin/sleep 4 > /dev/null 2>&1 &!\n/bin/zsh -f %s/runner-lock-free > %s/in-the-wait\n'
+               % (w.tools, w.scn))
+        self.assertEqual(w.run(env={'RU_KILL_AT': 'validate:2'}).returncode, KILLED)
+        self.assertEqual(w.journal()[-1], 'validate target 1 API-ONLY')
+        self.assertEqual(lines_of(os.path.join(w.scn, 'in-the-wait')), ['held'])
+        res = w.sb.run(['/bin/zsh', '-f', os.path.join(w.tools, 'runner-lock-free')])
+        self.assertEqual(res.stdout.split(), ['free'], res.stderr)
+
+    def test_a_lock_somebody_holds_leaves_the_journal_open_for_recover(self):
+        w = Win(self)
+        holder = w.sb.hold_lock(w.r.lock, name='runner-lock-holder')
+        line = self.hands_off(w, w.run())
+        self.assertIn('the runner lock %s is held: runscaler, an install, wall-check, golden-build or golden-gate is '
+                      'running' % w.r.lock, line)
+        self.assertEqual((os.path.exists(w.r.flag), os.path.exists(w.u.window)), (False, True))
+        self.assertEqual(len(w.validates()), 1)
+        holder.terminate()                               # lockf ends its command's lock with it
+        holder.wait()
+        w.r.cmd('pass', ok=False)                        # RECOVER: the lock is free, FLAG absent: CI comes back
+        self.assertEqual((os.path.exists(w.r.flag), os.path.exists(w.u.window), w.config_now()), (True, False, w.pre))
+        self.assertEqual([s['stop'] for s in w.family()['stops']], ['HAND CHANGE'])
+        self.assertEqual(len(w.calls('runner-disable')), 1)
+
+
+class TestOnlyTheWindowsOwnInstallGoesBack(unittest.TestCase):
+    """The backup goes back only over a file that THIS window installed: a person's file with the target's very bytes
+    stays, and so does the image it names."""
+
+    def mine(self, w, runs=True):
+        """the person's file stays, with its image; (RUNS) CI runs it"""
+        out = 'liveapp-mac-golden-' + today()
+        self.assertEqual(w.config_now(), switched_config(w.pre, out))
+        self.assertTrue(os.path.exists(os.path.join(w.vms, out)))
+        self.assertNotIn('restore', w.keys())
+        self.assertNotIn('delete', w.keys())
+        if runs:
+            self.assertFalse(os.path.exists(w.u.window))
+            self.assertTrue(os.path.exists(w.r.flag))
+            self.assertEqual(w.enables()[-1][2], sha(w.config_now()))
+            self.assertIn('HAND CHANGE', [s['stop'] for s in w.family()['stops']])
+
+    def test_at_the_limit(self):
+        w = Win(self, extra_rewrites=[('TARGET_WAIT=1800', 'TARGET_WAIT=0')])
+        w.validate('api', call=2)
+        w.hook('validate-hook.2', '/bin/cp -- $cfg %s\n' % w.r.config)
+        res = w.run()
+        self.assertEqual(res.returncode, 1, res.stdout)
+        self.assertIn('runner-updater: STOP HAND CHANGE: ', res.stdout)
+        self.assertEqual(w.enables(), [])
+        self.mine(w, runs=False)
+        w.r.cmd('pass', ok=False)                        # RECOVER validates it, then CI goes on it
+        self.mine(w)
+
+    def test_under_the_lock_when_runner_enable_then_refuses_once(self):
+        w = Win(self)
+        w.hook('validate-hook.2', '/bin/cp -- $cfg %s\n' % w.r.config)
+        w.put('enable-refuse.1')                         # a pre-close failure: the window's edit would go back
+        w.run()
+        self.assertEqual(len(w.enables()), 2)
+        self.mine(w)
+
+    def test_under_the_lock_then_recover(self):
+        w = Win(self)
+        w.hook('validate-hook.2', '/bin/cp -- $cfg %s\n' % w.r.config)
+        w.validate('unknown', call=3)                    # `hand`: CI stays down, the journal stays open
+        w.run()
+        self.assertTrue(os.path.exists(w.u.window))
+        self.mine(w, runs=False)
+        w.r.cmd('pass', ok=False)
+        self.mine(w)
 
 
 class TestHandChange(unittest.TestCase):

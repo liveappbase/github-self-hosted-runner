@@ -97,10 +97,11 @@
 #            STOP anew; 4 WAIT.
 #            RESIDUALS, named (S3b-4b r2): time with no pass at all (the host off or asleep, or no timer, for more than
 #            2 h while a rollback is pending) still counts against the 2-h rollback bound, as a pass that found the
-#            lock held does: the first pass after it holds ROLLBACK FAILED with no try (`retry FAMILY` starts the 2 h
-#            again). After PINNED RUNNER RETIRED the family runs the retired image, so the next release's window
-#            journals it as its old image, and an R1 rollback of that release goes back to it (PLAN D5 FAMILY LINES:
-#            no rule; ROLLED BACK and the watchdog's STALE ask a person).
+#            lock held does (another family's switch window holds it, up to 30 min longer while GitHub's API does not
+#            answer its target's validate: TARGET_WAIT): the first pass after it holds ROLLBACK FAILED with no try
+#            (`retry FAMILY` starts the 2 h again). After PINNED RUNNER RETIRED the family runs the retired image, so
+#            the next release's window journals it as its old image, and an R1 rollback of that release goes back to it
+#            (PLAN D5 FAMILY LINES: no rule; ROLLED BACK and the watchdog's STALE ask a person).
 #   protect  writes the protected list PROTECTED from the state (bin/runner-updater-lib, ru_protect: each family's
 #            candidate; its `previous` while it has a candidate and until back_until, which is until ACCEPT + 7 days
 #            or until the family's next switch window has closed (that close supersedes it), whichever comes first; an
@@ -117,7 +118,7 @@
 #            one FAMILY's NO IDLE STOP holds (its version and sha256), else FAMILY's current version (as rebuild).
 #            Both refuse while the updater is OFF. Their release is due from now, so they never raise NO IDLE (a pass
 #            of a later release gives ru_window the release's eligibility date). Exit 0 switched (the window closed on
-#            the new image), 1 a STOP or a REFUSE, 5 not now (START STATE or IDLE: nothing changed).
+#            the new image), 1 a STOP or a REFUSE, 5 not now (START STATE, PRE-VALIDATE or IDLE: nothing changed).
 #   back FAMILY        ONE rollback window started by a person (bin/runner-updater-window, ru_rb_window, its header):
 #            FAMILY's sets go back to its `previous` image, before an ACCEPT (the candidate: the D10 rehearsal) or after
 #            it while back_until holds; else REFUSE. It rejects the version it leaves only when that is newer than the

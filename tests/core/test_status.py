@@ -116,6 +116,12 @@ class Lines(unittest.TestCase):
     def test_no_evidence_no_idle_untested_jq(self):
         self.assertIn('`runner-updater retry fx`', self.line('NO EVIDENCE'))
         self.assertIn('`runner-updater switch-now fx`', self.line('NO IDLE', text='set mac-b: busy 1'))
+        # a glue that says `retry` (GitHub's API did not answer the validate, which switch-now needs too); any other
+        # hand line keeps switch-now
+        line = self.line('NO IDLE', text='x', hand='runner-updater retry fx')
+        self.assertTrue(line.endswith('. Next: as ci: `runner-updater retry fx`'), line)
+        line = self.line('NO IDLE', text='x', hand='runner-updater switch-now fx')
+        self.assertTrue(line.endswith('. Next: as ci: `runner-updater switch-now fx`'), line)
         l = self.line('untested jq', jq={'version': 'jq-1.9', 'path': '/opt/x/jq'})
         self.assertIn('JQ=/opt/x/jq python3 -I -m unittest discover -s tests/core -t .', l)
         self.assertIn('jq-1.9', l)
