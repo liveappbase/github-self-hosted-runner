@@ -3,11 +3,13 @@
 a count mismatch, a NODE-DIFF line outside its block or without a 64-hex fingerprint, a block twice, or an absent
 named file. Fixtures: tests/studio/fixtures/node-diff/ (the real line shapes of
 setup/emudhra.node-diff and of the guest's census). Every FAIL cell runs its control (the equal census) too.
+The two cells of the real list read setup/emudhra.node-diff itself, against the census of a runner
+with node24 only (2.339 and newer).
 """
 import os
 import unittest
 
-from tests.studio.support_emudhra import FIXTURES, ZSH, copy_script, run, tmpdir
+from tests.studio.support_emudhra import FIXTURES, REPO, ZSH, copy_script, run, tmpdir
 
 FX = os.path.join(FIXTURES, 'node-diff')
 PREFIX = 'node-diff-compare: '
@@ -69,6 +71,16 @@ class NodeDiffCompare(unittest.TestCase):
         # control: an empty named list FAILs a census that computed entries (each is new)
         r, out = self.compare(fx('named-empty.node-diff'), fx('census-equal.txt'))
         self.assertEqual(r.returncode, 1, r.stdout)
+
+    def test_the_real_list_passes_the_pinned_runner_with_no_lost_line(self):
+        self.assert_pass(os.path.join(REPO, 'setup', 'emudhra.node-diff'), fx('census-lost-folder.txt'))
+
+    def test_the_real_list_fails_a_runner_that_still_has_node20(self):
+        # the side effect the list's own comment names
+        r, out = self.compare(os.path.join(REPO, 'setup', 'emudhra.node-diff'), fx('census-equal.txt'))
+        self.assertEqual(r.returncode, 1, r.stdout)
+        new = [l for l in out if l.startswith('FAIL a new entry')]
+        self.assertEqual(len(new), 4, out)
 
     def test_one_entry_lost_passes_with_one_lost_line(self):
         out = self.assert_pass(fx('named.node-diff'), fx('census-lost-one.txt'), lost=[LOST['B']])
