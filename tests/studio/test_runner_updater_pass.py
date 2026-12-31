@@ -30,8 +30,8 @@ from tests.studio import test_runner_updater_release as rel
 CLOCK = ('now=$(/bin/date -u +%s)', 'now=${RU_TEST_NOW:-$(/bin/date -u +%s)}')
 MIN, HOUR, DAY = 60, 3600, 86400
 # mac-golden's recipe files (bin/runner-updater-release, RL_RECIPE)
-RL_FILES = ('bin/golden-build bin/golden-emudhra bin/node-diff-compare bin/real-run bin/tls-excluded-lib '
-            'setup/emudhra.node-diff setup/tls-excluded-spki')
+RL_FILES = ('bin/golden-build bin/golden-emudhra bin/node-diff-compare bin/real-run bin/runner-pin-lib '
+            'bin/tls-excluded-lib setup/emudhra.node-diff setup/tls-excluded-spki')
 
 
 def failures(hour=5, connect=False):

@@ -100,7 +100,7 @@ RL_API=https://api.github.com/repos/actions/runner
 RL_DL=https://github.com/actions/runner/releases/download
 RL_AGE=172800
 typeset -gA RL_RECIPE
-RL_RECIPE=(mac-golden 'bin/golden-build bin/golden-emudhra bin/node-diff-compare bin/real-run bin/tls-excluded-lib setup/emudhra.node-diff setup/tls-excluded-spki')
+RL_RECIPE=(mac-golden 'bin/golden-build bin/golden-emudhra bin/node-diff-compare bin/real-run bin/runner-pin-lib bin/tls-excluded-lib setup/emudhra.node-diff setup/tls-excluded-spki')
 
 source $RELBIN/tls-excluded-lib || { print -r -- "runner-updater-release: cannot load $RELBIN/tls-excluded-lib"; return 1 }
 

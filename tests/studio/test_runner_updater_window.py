@@ -247,6 +247,7 @@ class Win:
             ('vol=/Users/ci/.tart; [[ -d $vol ]] || vol=/Users/ci', 'vol=%s' % sb.home),
             ('FLOOR_GIB=200', 'FLOOR_GIB=0'),
         ], allow=['Run as ci on the host: /Users/ci/bin/golden-build'])
+        sb.copy_script(gb.LIB, [])
         sb.stub('date', CLOCK % {'d': '20300101'})
         sb.stub('sw_vers', 'print -r -- %s.0' % gb.MAJOR)
         sb.write(os.path.join(self.scn, 'guest-runner-version'), V0 + '\n')

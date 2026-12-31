@@ -1,6 +1,6 @@
-"""golden-build: --date, the clock read once, an existing output, cleanup on TERM, the host pin, --print-runner.
+"""golden-build: --date, the clock read once, an existing output, cleanup on TERM, the host pin, --print-runner, describe.
 
-A REAL golden-build copy runs with its host paths rewritten into a sandbox. Stub tart keeps its VMs as files in
+A REAL golden-build copy runs with its host paths rewritten into a sandbox, beside bin/runner-pin-lib. Stub tart keeps its VMs as files in
 the sandbox and answers the guest commands; stub real-run waits until `tart stop` kills it; a stub golden-emudhra
 beside the copy exits 0; stub `date` and `sw_vers` are on PATH. The stub `date` answers `+%Y%m%d` with CLOCK[0]
 on its first call and CLOCK[1] after, so a build that reads the clock twice shows two dates.
@@ -14,6 +14,7 @@ import unittest
 from tests.studio.support import REPO, Sandbox, group_gone
 
 SCRIPT = 'bin/golden-build'
+LIB = 'bin/runner-pin-lib'   # the reader of the host pin, which golden-build sources
 D = '20261102'
 CLOCK = ('20261103', '20261104')
 OLD = 'liveapp-mac-golden-20261001'   # an earlier image on the host: no call may name it
@@ -31,6 +32,7 @@ def literal(name):
 LIT_V = literal('RUNNER_VERSION')
 LIT_SHA = literal('RUNNER_SHA')
 MAJOR = literal('BASE_MACOS_MAJOR')
+BASE = literal('BASE')
 
 TART = r'''
 VMS=%(vms)s SCN=%(scn)s PIDF=%(pidf)s
@@ -105,8 +107,9 @@ class Rig:
             ('HOME=/Users/ci ', 'HOME=%s ' % sb.home),
             ('vol=/Users/ci/.tart; [[ -d $vol ]] || vol=/Users/ci', 'vol=%s' % sb.home),
             ('FLOOR_GIB=200', 'FLOOR_GIB=0'),
-        ] + ([] if cat_body is None else [('/bin/cat -- $f', sb.stub('cat', cat_body, folder=fake) + ' -- $f')]),
-            allow=['Run as ci on the host: /Users/ci/bin/golden-build'])
+        ], allow=['Run as ci on the host: /Users/ci/bin/golden-build'])
+        self.lib = sb.copy_script(LIB, [] if cat_body is None else [
+            ('/bin/cat -- $f', sb.stub('cat', cat_body, folder=fake) + ' -- $f')])
         sb.stub('golden-emudhra', 'exit 0', folder=os.path.dirname(self.script))
         sb.stub('date', DATE % {'cnt': q(sb.path('date.count')), 'd1': CLOCK[0], 'd2': CLOCK[1]})
         sb.stub('sw_vers', 'print -r -- %s.0' % MAJOR)
@@ -390,10 +393,73 @@ class TestPrintRunner(unittest.TestCase):
                          (1, "golden-build: STOP host pin %s is not one line 'VERSION SHA256'\n" % r.pin))
 
 
+class TestDescribe(unittest.TestCase):
+    """describe DATE: what a build of DATE makes and from what, for the updater (it reads the base from here)"""
+
+    LINES = 'image liveapp-mac-golden-%s\nwork-vm gold-%s\nbase %s\nliteral %s %s\n' % (D, D, BASE, LIT_V, LIT_SHA)
+
+    def files(self, r):
+        """every file and folder below the sandbox but the stubs' call logs: its mode, and a file's bytes"""
+        out = {}
+        for top, dirs, names in os.walk(r.sb.root):
+            for n in dirs + names:
+                p = os.path.join(top, n)
+                if os.path.dirname(p) != r.sb.logs:
+                    out[p] = (os.lstat(p).st_mode, open(p, 'rb').read() if os.path.isfile(p) else None)
+        return out
+
+    def test_it_prints_four_lines_and_changes_nothing_while_ci_is_on(self):
+        for label, pin in (('no pin', lambda r: None), ('a good pin', _pin_text(GOOD_PIN)), ('a bad pin', _pin_text('x\n'))):
+            with self.subTest(label):
+                r = Rig(self)
+                pin(r)
+                r.sb.write(r.flag, '')
+                r.hold_lock()
+                before = self.files(r)
+                res = r.run('describe', D)
+                self.assertEqual((res.returncode, res.stdout, res.stderr), (0, self.LINES, ''))
+                self.assertEqual(self.files(r), before)
+                self.assertEqual((r.tart(), r.sb.calls('real-run'), r.sb.calls('date')), ([], [], []))
+
+    def test_a_build_of_that_date_uses_what_it_says(self):
+        r = Rig(self)
+        said = dict(l.split(' ', 1) for l in r.run('describe', D).stdout.splitlines())
+        res = r.run('--date', D)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual([l.split(' DONE: ')[1] for l in res.stdout.splitlines() if ' DONE: ' in l], [said['image']])
+        self.assertEqual([c for c in r.tart() if c[0] == 'clone'],
+                         [['clone', said['base'], said['work-vm']], ['clone', said['work-vm'], said['image']]])
+        self.assertEqual([c for c in r.tart() if c[0] == 'pull'], [['pull', said['base']]])
+        v, sha = said['literal'].split(' ')
+        self.assertIn(URL.format(v), r.download())
+        self.assertIn("echo '%s  /tmp/runner.tgz'" % sha, r.download())
+
+
+class TestPinLib(unittest.TestCase):
+    def test_a_build_without_the_reader_stops_before_any_work(self):
+        for args in (['--date', D], ['--print-runner']):
+            with self.subTest(args=args):
+                r = Rig(self)
+                os.unlink(r.lib)
+                res = r.run(*args)
+                self.assertEqual((res.returncode, res.stdout), (1, 'golden-build: STOP cannot load %s\n' % r.lib))
+                self.assertEqual((r.tart(), os.listdir(r.logdir)), ([], []))
+
+    def test_the_locked_step_reads_no_pin(self):
+        r = Rig(self)
+        os.unlink(r.lib)
+        r.write_pin('a bad pin\n')
+        res = r.run('--locked', D, LIT_V, LIT_SHA, 'release-literal')
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn('DONE: liveapp-mac-golden-%s' % D, res.stdout)
+        self.assertEqual(r.clock_reads(), [])
+
+
 class TestUsage(unittest.TestCase):
     def test_usage_refused(self):
         for args in (['--bogus'], ['--date'], ['--date', '20261332'], ['--date', '20260230'], ['--date', '2026110'],
-                     ['--date', 'x20261102'], ['--date', D, 'extra'], ['--print-runner', 'extra'], [D]):
+                     ['--date', 'x20261102'], ['--date', D, 'extra'], ['--print-runner', 'extra'], [D],
+                     ['describe'], ['describe', '20261332'], ['describe', D, 'extra']):
             with self.subTest(args=args):
                 r = Rig(self)
                 res = r.run(*args)

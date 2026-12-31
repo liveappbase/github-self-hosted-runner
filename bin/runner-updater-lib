@@ -109,7 +109,7 @@ typeset -g ru_hand_readme='README "An unfinished window the updater cannot end"'
 # name behind a folder it cannot search fails as if nothing were there, so a state would read as fresh (OFF), a list
 # or a window's journal as absent, a pin as absent: every reader of a file whose absence means something calls this
 # first. 1 + REPLY = "FOLDER cannot be searched" (the first one from PATH up). PATH is absolute. ONE rule: golden-prune
-# and golden-build's pin() hold the same loop.
+# and bin/runner-pin-lib's runner_pin hold the same loop.
 ru_reach() {
   local d=$1
   [[ $d == /* ]] || { REPLY="$d is not an absolute path"; return 1 }

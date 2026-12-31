@@ -802,6 +802,7 @@ BUILDER = {   # a fixture tree of the mac-golden family's recipe files (hashed, 
     'bin/golden-emudhra': '#!/bin/zsh -f\nsay emudhra\n',
     'bin/node-diff-compare': '#!/bin/zsh -f\nsay compare\n',
     'bin/real-run': '#!/bin/zsh -f\nsay run\n',
+    'bin/runner-pin-lib': '#!/bin/zsh -f\nrunner_pin() { :; }\n',
     'bin/tls-excluded-lib': '#!/bin/zsh -f\ntls_excluded() { :; }\n',
     'setup/emudhra.node-diff': '# named\n',
     'setup/tls-excluded-spki': GOOD + '\n',
@@ -814,7 +815,7 @@ def recipe_of(files):
     order, golden-build's RUNNER_VERSION and RUNNER_SHA values masked"""
     text = ''
     for path in ('bin/golden-build', 'bin/golden-emudhra', 'bin/node-diff-compare', 'bin/real-run',
-                 'bin/tls-excluded-lib', 'setup/emudhra.node-diff', 'setup/tls-excluded-spki'):
+                 'bin/runner-pin-lib', 'bin/tls-excluded-lib', 'setup/emudhra.node-diff', 'setup/tls-excluded-spki'):
         data = files[path]
         if path == 'bin/golden-build':
             data = re.sub(r'(?m)^RUNNER_VERSION=[0-9]+\.[0-9]+\.[0-9]+', 'RUNNER_VERSION=(runner)', data)
@@ -856,6 +857,7 @@ class TestRecipe(unittest.TestCase):
         'golden-emudhra': ('bin/golden-emudhra', 'emudhra', 'emudhra!'),
         'node-diff-compare': ('bin/node-diff-compare', 'compare', 'compare!'),
         'real-run': ('bin/real-run', 'run', 'run!'),
+        'the pin reader': ('bin/runner-pin-lib', ':;', ': ;'),
         'the keys reader': ('bin/tls-excluded-lib', ':;', ': ;'),
         'the node-diff file': ('setup/emudhra.node-diff', 'named', 'named, one more'),
         'the excluded keys': ('setup/tls-excluded-spki', 'the good line', 'the good line, renamed'),
@@ -883,6 +885,22 @@ class TestRecipe(unittest.TestCase):
                                        re.sub(r'(?m)^RUNNER_SHA=[0-9a-f]{64}', 'RUNNER_SHA=' + '0' * 64, f['bin/golden-build']))
         self.assertNotEqual(f['bin/golden-build'], files['bin/golden-build'])
         self.assertEqual(self.recipe(f), (0, real))
+
+    def test_every_file_of_the_tree_a_builder_file_names_is_in_the_recipe(self):
+        """a file that golden-build, or a file it runs, takes from its own release tree: a change of it is a change of
+        the image's builder"""
+        todo, seen = ['bin/golden-build'], set()
+        while todo:
+            path = todo.pop()
+            if path in seen:
+                continue
+            seen.add(path)
+            if path.startswith('bin/'):
+                code = '\n'.join(l for l in read_text(os.path.join(REPO, path)).splitlines() if not l.startswith('#'))
+                todo += ['bin/' + n for n in re.findall(r'\$\{0:A:h\}/([\w.-]+)', code)]
+                todo += re.findall(r'\$\{0:A:h:h\}/([\w./-]+)', code)
+        self.assertGreaterEqual(seen, {'bin/runner-pin-lib', 'bin/golden-emudhra', 'setup/tls-excluded-spki'})
+        self.assertEqual(seen - set(BUILDER), set())
 
     def test_no_recipe_for_another_family(self):
         self.assertEqual(self.recipe(BUILDER, family='fx'),

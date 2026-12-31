@@ -289,6 +289,22 @@ class TestFreshInstall(unittest.TestCase):
         # the lock: the runner lock by the rig's lockf, on the sandbox's lock file
         self.assertEqual(h.sb.calls('lockf')[0][:4], ['-k', '-t', '0', h.lock])
 
+    def test_the_installed_golden_build_finds_the_file_it_sources(self):
+        """through the link install made: golden-build's reader of the host pin is in the release folder, beside it"""
+        h = Inst(self)
+        path = h.unpack()
+        for n in ('golden-build', 'runner-pin-lib'):   # the real two, in place of unpack's stubs
+            h.rewrite('bin/' + n, dest=os.path.join(os.path.dirname(path), 'bin', n))
+        h.install(path)
+        argv = ['/bin/zsh', '-f', os.path.join(h.bin, 'golden-build'), '--print-runner']
+        res = h.sb.run(argv)
+        self.assertEqual((res.returncode, res.stderr), (0, ''), res.stdout)
+        self.assertRegex(res.stdout, r'^release literal [0-9.]+ \(no host pin\)\n$')
+        lib = os.path.join(h.base, h.version, 'bin', 'runner-pin-lib')
+        os.unlink(lib)                                  # the control: a release folder without it stops
+        res = h.sb.run(argv)
+        self.assertEqual((res.returncode, res.stdout), (1, 'golden-build: STOP cannot load %s\n' % lib))
+
     def test_a_fresh_config_has_the_log_file_pin_once(self):
         # install's two sed rules (cpu, memory) keep config.toml.example's log-file line, the file the updater reads
         h = Inst(self)
