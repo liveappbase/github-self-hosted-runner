@@ -37,9 +37,15 @@ BASE = literal('BASE')
 TART = r'''
 VMS=%(vms)s SCN=%(scn)s PIDF=%(pidf)s
 cmd=$1; shift
+if [[ $cmd == list && " $* " == *' --source oci '* ]]; then   # the downloaded images: scn/oci, a name per line
+  [[ ! -e $SCN/oci ]] || /bin/cat $SCN/oci
+  [[ ! -e $SCN/oci-fail ]]; exit
+fi
 case $cmd in
   (list) /bin/ls -1 $VMS ;;
-  (pull) ;;
+  (pull)
+    [[ ! -e $SCN/pull-hook ]] || source $SCN/pull-hook   # it may exit: the registry's failure
+    print -r -- $1 >> $SCN/oci ;;
   (clone)
     [[ ! -e $VMS/$2 ]] || { print -u2 -r -- "tart stub: $2 exists"; exit 1 }
     : > $VMS/$2
@@ -449,6 +455,39 @@ class TestDescribe(unittest.TestCase):
         v, sha = said['literal'].split(' ')
         self.assertIn(URL.format(v), r.download())
         self.assertIn("echo '%s  /tmp/runner.tgz'" % sha, r.download())
+
+
+class TestBaseOnTheHost(unittest.TestCase):
+    """`tart pull` asks the registry even for an image it has, so a build pulls only a base that `tart list --source
+    oci` does not name by its digest (the updater downloaded it before it disabled CI)."""
+
+    def build(self, oci, fail=False):
+        r = Rig(self)
+        if oci is not None:
+            r.sb.write(os.path.join(r.scn, 'oci'), ''.join(n + '\n' for n in oci))
+        if fail:
+            r.sb.write(os.path.join(r.scn, 'oci-fail'), '')
+        r.sb.write(os.path.join(r.scn, 'pull-hook'), 'print -u2 -r -- "the registry is down"; exit 1\n')
+        res = r.run('--date', D)
+        return r, res, [c for c in r.tart() if c[0] == 'pull']
+
+    def test_a_listed_base_is_not_pulled_so_a_registry_that_is_down_stops_nothing(self):
+        for oci in ([BASE], [BASE.split('@')[0] + ':latest', BASE]):
+            with self.subTest(oci=oci):
+                r, res, pulls = self.build(oci)
+                self.assertEqual((res.returncode, pulls), (0, []), res.stdout + res.stderr)
+                self.assertIn('DONE: liveapp-mac-golden-' + D, res.stdout)
+
+    def test_control_a_base_that_is_not_listed_by_its_digest_is_pulled(self):
+        for oci in (None, [BASE.split('@')[0] + ':latest'], [BASE[:-1] + ('0' if BASE[-1] != '0' else '1')], [BASE + 'x']):
+            with self.subTest(oci=oci):
+                r, res, pulls = self.build(oci)
+                self.assertEqual((res.returncode, pulls), (1, [['pull', BASE]]), res.stdout)
+                self.assertIn('golden-build: STOP tart pull failed\n', res.stdout)
+
+    def test_a_list_that_fails_pulls(self):
+        r, res, pulls = self.build([BASE], fail=True)
+        self.assertEqual((res.returncode, pulls), (1, [['pull', BASE]]), res.stdout)
 
 
 class TestPinLib(unittest.TestCase):
