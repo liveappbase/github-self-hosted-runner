@@ -8,26 +8,41 @@
 # The caller holds the updater lock for the whole window, has loaded the state (ru_state), sourced
 # bin/runner-updater-lib, exports TZ=UTC and LC_ALL=C, and sets (bin/runner-updater's header has the values): RUNNER
 # CONFIG RUNLOG FAMILIES JQ PS CURL HEALTHZ_GAP DD CORE STATE PROTECTED WINDOW WINDOWS PINDIR RELBIN FLAG REAL REALRUN
-# LOGDIR TARTDIR BIN LOCK DF DU FLOOR_GIB VALIDATE_GAP TARGET_GAP TARGET_WAIT CLOSE_WAIT CLOSE_POLL MTIME_WAIT, for
-# RECOVER RECOVER_WAIT RECOVER_POLL LSOF, and for the rollback window ROLLBACK_BOUND ACTIONS.
+# LOGDIR TARTDIR BIN LOCK DF DU FLOOR_GIB VALIDATE_GAP TARGET_GAP TARGET_WAIT CLOSE_WAIT CLOSE_POLL MTIME_WAIT BASE_GIB
+# PULL_WAIT PULL_POLL PULL_GRACE PULL_HOLD PULL_FAILED, for RECOVER RECOVER_WAIT RECOVER_POLL LSOF, and for the rollback
+# window ROLLBACK_BOUND ACTIONS.
 #
 # ru_window FAMILY VERSION SHA256 MODE SINCE COMMAND [RECIPE] — ONE switch window: FAMILY's sets go from the image they
 #   run (the old image) to a new image its builder makes with runner VERSION (the tarball's SHA256). MODE: idle (the
 #   idle pair before runner-disable) | now (switch-now: no idle pair, and it says so). SINCE: when the release became
-#   due (the commands: now): a window that waits at START STATE, PRE-VALIDATE (GitHub's API does not answer) or IDLE 3
-#   days (NO_IDLE_S) from SINCE is STOP NO IDLE.
+#   due (the commands: now): a window that waits at THE BASE, START STATE, PRE-VALIDATE (GitHub's API does not answer)
+#   or IDLE 3 days (NO_IDLE_S) from SINCE is STOP NO IDLE.
 #   COMMAND (rebuild | switch-now | pass) is journaled. RECIPE: the family's recipe (bin/runner-updater-release,
 #   rl_recipe) as the window builds with it: a window that switches keeps it in the candidate (`recipe`), which KEEP's
 #   ACCEPT writes as the family's baseline (PLAN D2 :143); none given (or a RECOVER close): none kept. It prints its steps ("runner-updater: window: ...") and every STOP line.
 #   Returns 0: the window closed on the new image (switched). 1: a STOP (held in the state, the window ended) or a
-#   REFUSE (nothing changed, nothing held). 2: not now (START STATE, PRE-VALIDATE or IDLE; nothing changed, nothing
-#   held). 3: the window journal stays open: a failure the window cannot end itself; RECOVER ends it.
+#   REFUSE (nothing changed, nothing held). 2: not now (THE BASE, START STATE, PRE-VALIDATE or IDLE; nothing changed,
+#   nothing held). 3: the window journal stays open: a failure the window cannot end itself; RECOVER ends it.
 #
 # THE ORDER. Before runner-disable (each failure: no journal, no runner-disable, NO drain):
 #   1. FAMILY LINES: the config is copied once (the window's BACKUP, WDIR/config.backup.toml); every set of the family
 #      that the copy has must name ONE image, the old image, on a non-comment runner-image line; else STOP check failed.
 #      The old image must be on this host (tart list), and the builder's output must not be: an existing output that no
 #      open window journals as ours = no window (STOP check failed). The host pin must be absent or one line.
+#      THE BASE (ru_w_base), here and nowhere later, so that CI never waits for a download. The base image is the one
+#      `golden-build describe DATE` of this release names (exit 0 and one line `base NAME@sha256:...`; else STOP check
+#      failed). When `tart list --source oci` does not name it, in both modes: FLAG present (else not now: a person's
+#      runner-disable may have run), DISK (3) with BASE_GIB more, then `tart pull`, in a process group of its own, for
+#      at most PULL_WAIT s, with CI on and the runner lock free; the updater lock is this run's, so another pass ends at
+#      once. Then 1 again, on the config, the names and the date as they are now; a config with another sha is not now
+#      (the version came from the old one). A pull that fails, is late, or leaves no listed base: its whole group is
+#      ended (TERM, PULL_GRACE s, KILL) and it is not now, with a text that says DOWNLOAD (after 3 days NO IDLE, whose
+#      next step is `retry`: `switch-now` needs the same download). HUP, INT or TERM to this run: the same end, the
+#      window's folder goes, and the run exits 129, 130 or 143. What a killed pull leaves in Tart's tmp folder, the
+#      next tart command that is not a pull or a clone removes. ONLY A PASS waits: its failed download is a line in
+#      PULL_FAILED, and no pass downloads for PULL_HOLD s after it (no file, one it cannot read, or a time ahead of
+#      the clock: it tries); nor while another family's R1 rollback is pending (its 2-h bound runs; one that ROLLBACK
+#      FAILED holds is not). A download that ends well and `retry` remove the file.
 #   2. START STATE: FLAG present, one runscaler running, the config installed (its mtime) before that runscaler
 #      started (whole seconds), and every family set ready on one /healthz read (a set not ready for 24 h by the core
 #      state's not_ready_since is excused). Else not now.
@@ -692,18 +707,111 @@ ru_w_start_state() {
   [[ -z $reads ]] || { REPLY="START STATE: not ready on /healthz: ${(j:, :)${(f)reads}}"; return 1 }
 }
 
-# DISK (D5): OLD -> 0, or 1 + REPLY
+# DISK (D5): OLD [GIB: what a download needs beside it] -> 0, or 1 + REPLY
 ru_w_disk() {
-  local vol=$TARTDIR free kib img need
+  local vol=$TARTDIR free kib img need more=${2:+ + the base image to download $2 GiB}
   [[ -d $vol ]] || vol=${TARTDIR:h}
   free=$($DF -Pk $vol 2>/dev/null | /usr/bin/awk 'NR==2 {print int($4/1048576)}')
   [[ $free =~ '^[0-9]+$' ]] || { REPLY="cannot read the free disk of $vol"; return 1 }
   kib=$($DU -sk $TARTDIR/vms/$1 2>/dev/null | /usr/bin/awk 'NR==1 {print $1}')
   [[ $kib =~ '^[0-9]+$' ]] || { REPLY="cannot read the size of the image $1 ($TARTDIR/vms/$1)"; return 1 }
-  (( img = (kib + 1048575) / 1048576, need = FLOOR_GIB + img ))
+  (( img = (kib + 1048575) / 1048576, need = FLOOR_GIB + img + ${2:-0} ))
   (( free >= need )) \
-    || { REPLY="free disk ${free} GiB < ${need} GiB (the builder's floor ${FLOOR_GIB} GiB + the image $1 ${img} GiB) on $vol"; return 1 }
-  ru_wsay "DISK: free ${free} GiB >= ${need} GiB (the builder's floor ${FLOOR_GIB} GiB + the image ${img} GiB)"
+    || { REPLY="free disk ${free} GiB < ${need} GiB (the builder's floor ${FLOOR_GIB} GiB + the image $1 ${img} GiB$more) on $vol"; return 1 }
+  ru_wsay "DISK: free ${free} GiB >= ${need} GiB (the builder's floor ${FLOOR_GIB} GiB + the image ${img} GiB$more)"
+}
+
+# THE BASE (the header). A not now that names the download; TEXT -> ru_w_notnow's return
+ru_w_nobase() {
+  ru_w_notnow "DOWNLOAD: $1" "runner-updater retry $ru_w_fam"
+  (( $? == 2 )) || return 1
+  /bin/rm -rf -- $ru_w_dir
+  return 2
+}
+# DATE DONE (1: this call's download ran) -> 0 the base is on this host; 10 it was downloaded: step 1 again; 1 or 2:
+# ru_window's return
+ru_w_base() {
+  local t rc base at=0 other
+  local -a l
+  t=$($RELBIN/golden-build describe $1 2>/dev/null)
+  rc=$?
+  l=(${(M)${(f)t}:#base *})
+  if (( rc != 0 || ${#l} != 1 )) || [[ ! $l[1] =~ '^base ([^[:space:]]+@sha256:[0-9a-f]{64})$' ]]; then
+    ru_w_stop "check failed" "pre-window: golden-build describe $1 (exit $rc) did not print one line 'base NAME@sha256:...': ${${t%%$'\n'*}:-no output}"
+    ru_w_hold_stops; return 1
+  fi
+  base=$match[1]
+  t=$(ru_tart list --source oci -q 2>/dev/null) \
+    || { ru_w_stop "check failed" "pre-window: tart list --source oci failed"; ru_w_hold_stops; return 1 }
+  l=(${(f)t})
+  (( ! ${l[(Ie)$base]} )) || return 0
+  if (( ! $2 )); then
+    if [[ ! -e $FLAG ]]; then
+      ru_w_notnow "START STATE: CI is disabled ($FLAG is absent)"
+      rc=$?; (( rc == 2 )) && /bin/rm -rf -- $ru_w_dir; return $rc
+    fi
+    if [[ $ru_w_cmd == pass ]]; then
+      { at=$(<$PULL_FAILED) } 2>/dev/null
+      if [[ $at =~ '^[0-9]{1,12}$' ]] && (( at <= EPOCHSECONDS && EPOCHSECONDS - at < PULL_HOLD )); then
+        ru_w_nobase "the base image is not on this host, and its download failed at $(strftime '%H:%M UTC' $at): no pass tries it again before $(strftime '%H:%M UTC' $(( at + PULL_HOLD )))"
+        return $?
+      fi
+      other=$(print -r -- $ru_state | $JQ -r --arg f $ru_w_fam '[.families | to_entries[] | select(.key != $f and .value.r1_since != null)
+                | select(any((.value.stops // [])[]; .stop == "ROLLBACK FAILED") | not) | .key] | join(", ")' 2>/dev/null)
+      [[ -z $other ]] || { ru_w_nobase "the base image is not on this host, and it is not downloaded while the rollback of $other is pending"; return $? }
+    fi
+    if ! ru_w_disk $ru_w_old $BASE_GIB; then ru_w_stop DISK $REPLY; ru_w_hold_stops; return 1; fi
+    ru_wsay "downloading the base image $base (about 34 GB, up to $(( PULL_WAIT / 60 )) min); CI goes on meanwhile"
+    at=$EPOCHSECONDS
+    if ru_w_pull $base; then
+      ru_wsay "the base image is downloaded ($(( EPOCHSECONDS - at )) s)"
+      /bin/rm -f -- $PULL_FAILED
+      return 10
+    fi
+    t=$REPLY
+  else t="tart does not list it after its pull"
+  fi
+  if [[ $ru_w_cmd == pass ]]; then
+    ru_write $PULL_FAILED $EPOCHSECONDS$'\n' || ru_wsay "$PULL_FAILED cannot be written ($REPLY): the next pass tries again"
+    ru_w_nobase "the base image $base could not be downloaded: $t: no pass tries it again for $(( PULL_HOLD / 60 )) min"
+  else ru_w_nobase "the base image $base could not be downloaded: $t: run \`runner-updater $ru_w_cmd $ru_w_fam\` again"
+  fi
+}
+# BASE -> 0, or 1 + REPLY; a HUP, INT or TERM meanwhile ends this run. The pull runs in a process group of its own, which
+# only bash's `set -m` gives with no terminal; bash ends at once (its trap: a signal never ends it before it named the
+# group), and pull.rc says that the pull ended, and how
+ru_w_pull() {
+  local pg sig= rc= n=0 end o=$ru_w_dir/pull
+  (( end = EPOCHSECONDS + PULL_WAIT ))
+  trap 'sig=129' HUP; trap 'sig=130' INT; trap 'sig=143' TERM   # recorded: the loop ends the pull
+  pg=$(/bin/bash -c 'trap : HUP INT TERM; set -m; o=$1; shift; { "$@" > $o.out 2>&1; echo $? > $o.rc; } < /dev/null > /dev/null 2>&1 & echo $!' \
+         bash $o /usr/bin/env -i HOME=${TARTDIR:h} PATH=/usr/bin:/bin:/usr/sbin:/sbin $REAL pull $1 2>/dev/null)
+  if [[ $pg == <2-> ]]; then
+    while [[ -z $sig && ! -s $o.rc ]] && kill -0 -- -$pg 2>/dev/null; do
+      (( EPOCHSECONDS < end && n++ < PULL_WAIT / PULL_POLL )) || break   # both: a clock set back is no longer wait
+      /bin/sleep $PULL_POLL
+    done
+    [[ ! -s $o.rc ]] || rc=$(<$o.rc)
+    kill -TERM -- -$pg 2>/dev/null
+    (( end = EPOCHSECONDS + PULL_GRACE, n = 0 ))
+    while kill -0 -- -$pg 2>/dev/null; do
+      (( EPOCHSECONDS < end && n++ < PULL_GRACE / 0.2 )) || kill -KILL -- -$pg 2>/dev/null
+      /bin/sleep 0.2
+    done
+  fi
+  if [[ -n $sig ]]; then
+    trap '' PIPE   # the terminal may be gone
+    /bin/rm -rf -- $ru_w_dir
+    print -r -- "runner-updater: $ru_w_cmd $ru_w_fam: ended by a signal while it downloaded the base image; nothing changed"
+    exit $sig
+  fi
+  trap - HUP INT TERM
+  [[ $rc != 0 ]] || return 0
+  if [[ $pg != <2-> ]]; then REPLY="tart pull could not start"
+  elif [[ -z $rc ]]; then REPLY="tart pull did not end within $(( PULL_WAIT / 60 )) min"
+  else ru_w_why tart $o.out; ru_w_clean "tart pull exit $rc: $REPLY"
+  fi
+  return 1
 }
 
 # `runner-enable --check`: 0, or 1 + REPLY
@@ -1180,28 +1288,11 @@ ru_w_back() {
 }
 
 # ---- THE WINDOW
-ru_window() {
-  local fam=$1 ver=$2 sha=$3 mode=$4 cmd=$6 t rc have old out date csha idle=idle f
-  local -a work
-  ru_w_fam=$fam ru_w_ver=$ver ru_w_sha=$sha ru_w_since=$5 ru_w_cmd=$cmd ru_w_recipe=${7-} ru_w_began=0
-  ru_w_stops=() ru_w_vals=() ru_w_open=0 ru_w_tsha= ru_w_last_target= ru_w_out= ru_w_old= ru_w_pinbefore= ru_w_work=
-  ru_w_from= ru_w_stopped= ru_w_to= ru_w_running=0 ru_w_preclosed=0 ru_w_futured=0 ru_w_ran= ru_w_chosen=
-  ru_w_restored=0 ru_w_installed=0 ru_w_kind=switch ru_w_failname="check failed" ru_w_bsha=
-  ru_w_id="$(strftime '%Y%m%d%H%M%S' $EPOCHSECONDS)-$$"
-  [[ $ver =~ '^[0-9]+\.[0-9]+\.[0-9]+$' && $sha =~ '^[0-9a-f]{64}$' && $mode == (idle|now) && $5 =~ '^[0-9]+$' ]] \
-    || { print -r -- "runner-updater: REFUSE the window's arguments: '$ver' '$sha' '$mode' '$5'"; return 1 }
-  [[ $cmd == (rebuild|switch-now|pass) ]] || { print -r -- "runner-updater: REFUSE the window's command: '$cmd'"; return 1 }
-  [[ -z $ru_w_recipe || $ru_w_recipe =~ '^[0-9a-f]{64}$' ]] \
-    || { print -r -- "runner-updater: REFUSE the window's recipe: '$ru_w_recipe'"; return 1 }
-  [[ ! -e $WINDOW && ! -L $WINDOW ]] \
-    || { print -r -- "runner-updater: STOP RECOVER needed: the window journal $WINDOW is open (ru_recover ends it first)"; return 1 }
-  [[ -d $WINDOWS ]] || /bin/mkdir -m 700 -- $WINDOWS || { print -r -- "runner-updater: REFUSE cannot create $WINDOWS"; return 1 }
-  ru_w_dir=$WINDOWS/$ru_w_id.d
-  /bin/mkdir -m 700 -- $ru_w_dir || { print -r -- "runner-updater: REFUSE cannot create $ru_w_dir"; return 1 }
-  ru_w_backup=$ru_w_dir/config.backup.toml
-  ru_wsay "$cmd $fam: runner $ver; the window's files: $ru_w_dir"
-
-  # 1. FAMILY LINES, on the backup: one copy of the config, read once (its mtime kept)
+# step 1, on the backup: one copy of the config, read once (its mtime kept). It sets ru_window's own csha, old, date, out,
+# work and have. 1: a STOP or a REFUSE
+ru_w_first() {
+  local t
+  /bin/rm -f -- $ru_w_backup
   /bin/cp -p -- $CONFIG $ru_w_backup && ru_w_sha $ru_w_backup \
     || { print -r -- "runner-updater: REFUSE cannot copy $CONFIG to $ru_w_backup"; return 1 }
   csha=$REPLY ru_w_bsha=$REPLY
@@ -1229,7 +1320,43 @@ ru_window() {
   fi
   if ! ru_w_pin_read $fam; then ru_w_stop "check failed" "pre-window: $REPLY"; ru_w_hold_stops; return 1; fi
   ru_w_pinbefore=${REPLY:#none}
-  t=$REPLY
+}
+ru_window() {
+  local fam=$1 ver=$2 sha=$3 mode=$4 cmd=$6 t rc have old out date csha first idle=idle f
+  local -a work
+  ru_w_fam=$fam ru_w_ver=$ver ru_w_sha=$sha ru_w_since=$5 ru_w_cmd=$cmd ru_w_recipe=${7-} ru_w_began=0
+  ru_w_stops=() ru_w_vals=() ru_w_open=0 ru_w_tsha= ru_w_last_target= ru_w_out= ru_w_old= ru_w_pinbefore= ru_w_work=
+  ru_w_from= ru_w_stopped= ru_w_to= ru_w_running=0 ru_w_preclosed=0 ru_w_futured=0 ru_w_ran= ru_w_chosen=
+  ru_w_restored=0 ru_w_installed=0 ru_w_kind=switch ru_w_failname="check failed" ru_w_bsha=
+  ru_w_id="$(strftime '%Y%m%d%H%M%S' $EPOCHSECONDS)-$$"
+  [[ $ver =~ '^[0-9]+\.[0-9]+\.[0-9]+$' && $sha =~ '^[0-9a-f]{64}$' && $mode == (idle|now) && $5 =~ '^[0-9]+$' ]] \
+    || { print -r -- "runner-updater: REFUSE the window's arguments: '$ver' '$sha' '$mode' '$5'"; return 1 }
+  [[ $cmd == (rebuild|switch-now|pass) ]] || { print -r -- "runner-updater: REFUSE the window's command: '$cmd'"; return 1 }
+  [[ -z $ru_w_recipe || $ru_w_recipe =~ '^[0-9a-f]{64}$' ]] \
+    || { print -r -- "runner-updater: REFUSE the window's recipe: '$ru_w_recipe'"; return 1 }
+  [[ ! -e $WINDOW && ! -L $WINDOW ]] \
+    || { print -r -- "runner-updater: STOP RECOVER needed: the window journal $WINDOW is open (ru_recover ends it first)"; return 1 }
+  [[ -d $WINDOWS ]] || /bin/mkdir -m 700 -- $WINDOWS || { print -r -- "runner-updater: REFUSE cannot create $WINDOWS"; return 1 }
+  ru_w_dir=$WINDOWS/$ru_w_id.d
+  /bin/mkdir -m 700 -- $ru_w_dir || { print -r -- "runner-updater: REFUSE cannot create $ru_w_dir"; return 1 }
+  ru_w_backup=$ru_w_dir/config.backup.toml
+  ru_wsay "$cmd $fam: runner $ver; the window's files: $ru_w_dir"
+
+  # 1. FAMILY LINES, and THE BASE: after a download 1 runs again
+  ru_w_first || return 1
+  ru_w_base $date 0
+  rc=$?
+  if (( rc == 10 )); then
+    first=$csha
+    ru_w_first || return 1
+    if [[ $csha != "$first" ]]; then
+      ru_w_notnow "$CONFIG changed during the download of the base image, which is on this host now: the next run reads it anew"
+      rc=$?; (( rc == 2 )) && /bin/rm -rf -- $ru_w_dir; return $rc
+    fi
+    ru_w_base $date 1
+    rc=$?
+  fi
+  (( rc == 0 )) || return $rc
 
   # 2. START STATE
   if ! ru_w_start_state; then ru_w_notnow $REPLY; rc=$?; (( rc == 2 )) && /bin/rm -rf -- $ru_w_dir; return $rc; fi

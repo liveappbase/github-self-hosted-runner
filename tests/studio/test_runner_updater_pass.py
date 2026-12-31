@@ -563,6 +563,117 @@ class TestDueSince(unittest.TestCase):
         self.assertEqual((f['candidate']['version'], f['stops'], 'due' in f), (V2, [], False))
 
 
+class TestFailedDownload(unittest.TestCase):
+    """THE BASE in a pass (its other cells: test_runner_updater_window, TestBaseBeforeCiStops): after a pass's failed
+    download no pass tries it for 1 h; a person's command does. It counts to NO IDLE. None starts while another family's
+    rollback is pending."""
+
+    def win(self, w=None):
+        w = w or due_win(self)
+        os.remove(os.path.join(w.scn, 'oci'))
+        w.put('free-kib', 400 * 1048576)
+        w.hook('pull-hook', 'print -u2 -r -- "Error: the registry is down"; exit 1\n')
+        w.failed = os.path.join(w.r.statedir, 'download-failed')
+        return w
+
+    def pulls(self, w):
+        return len([c for c in w.calls('tart') if c[0] == 'pull'])
+
+    def not_now(self, w, why, at=None):
+        res = pass_(w, at)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn('runner-updater: pass %s: not now: DOWNLOAD: ' % FAM, res.stdout)
+        self.assertIn(why, res.stdout)
+        self.assertEqual((n_disable(w), journals(w), stops(w)), (0, [], []))
+        self.assertEqual(os.listdir(os.path.join(w.r.statedir, 'windows')), [])
+
+    def test_a_second_pass_within_the_hour_does_not_try_but_a_person_does(self):
+        w = self.win()
+        t = int(time.time())
+        self.not_now(w, 'tart pull exit 1: Error: the registry is down: no pass tries it again for 60 min')
+        self.assertTrue(t <= int(read_text(w.failed)) <= time.time())
+        self.not_now(w, 'its download failed at ')
+        self.assertEqual(self.pulls(w), 1)
+        os.remove(os.path.join(w.scn, 'pull-hook'))
+        self.not_now(w, 'its download failed at ')           # held, though the registry is back
+        self.assertEqual(self.pulls(w), 1)
+        self.assertEqual(w.run('rebuild').returncode, 0)
+        self.assertEqual((self.pulls(w), os.path.exists(w.failed)), (2, False))
+
+    def test_the_hold_is_over_after_1_h_and_never_longer(self):
+        now = int(time.time())
+        for name, text, tried in (('59 min old', now - 59 * MIN, 0), ('1 h old', now - HOUR, 1),
+                                  ('a clock set back', now + 2 * HOUR, 1), ('not a time', 'x', 1), ('empty', '', 1)):
+            with self.subTest(name):
+                w = self.win()
+                w.sb.write(w.failed, '%s\n' % text)
+                self.not_now(w, 'its download failed at ' if not tried else 'could not be downloaded')
+                self.assertEqual(self.pulls(w), tried)
+
+    def test_a_record_it_cannot_read_or_write_holds_nothing(self):
+        w = self.win()
+        os.mkdir(w.failed)
+        self.not_now(w, '%s cannot be written' % w.failed)
+        self.not_now(w, 'could not be downloaded')
+        self.assertEqual(self.pulls(w), 2)
+
+    def test_after_3_days_no_idle_names_the_download_and_retry_lets_the_next_pass_try(self):
+        w = self.win()
+        t = int(time.time())
+        self.not_now(w, 'could not be downloaded', t)
+        res = pass_(w, t + 3 * DAY)
+        self.assertEqual(res.returncode, 1, res.stdout)
+        self.assertIn('runner-updater: STOP NO IDLE: DOWNLOAD: the base image ', res.stdout)
+        line, = [l for l in w.status().splitlines() if l.startswith(FAM + ': STOP NO IDLE')]
+        self.assertTrue(line.endswith('. Next: `runner-updater retry %s`' % FAM), line)
+        os.remove(os.path.join(w.scn, 'pull-hook'))
+        self.assertIn('cleared NO IDLE', w.r.cmd('retry', FAM).stdout)
+        res = pass_(w, t + 3 * DAY)
+        self.assertEqual(res.returncode, 0, res.stdout)
+        self.assertIn('runner-updater: pass: switched %s to ' % FAM, res.stdout)
+        self.assertEqual(self.pulls(w), 2)
+
+    def test_none_starts_while_the_rollback_of_another_family_is_pending(self):
+        w = due_win(self, families='mac-golden tart mac-a\nfx tart mac-b\n', images={OLD: V0, OLD_B: V0, NEW_B: V2})
+        s = w.u.get()
+        s['families']['fx'] = fam(candidate=cand(V2, {'mac-b': NEW_B}, int(time.time()) - HOUR), previous={'mac-b': OLD_B})
+        w.u.put(s)
+        w.r.write_config(config((('mac-a', OLD), ('mac-b', NEW_B))))
+        os.utime(w.r.config, (INSTALLED, INSTALLED))
+        for img in (NEW_B, OLD_B):
+            w.sb.write(os.path.join(w.vms, img), '')
+        h = healthz('mac-a', 'mac-b')
+        h['scale_sets'][0]['busy'] = 1                       # the first pass opens fx's evidence and switches nothing
+        w.r.set_curl(json.dumps(h))
+        w.r.write_log('')
+        self.assertEqual(pass_(w).returncode, 0)
+        w.r.append_log(fixture('studio-cut.log') + failures().replace('mac-a', 'mac-b'))
+        self.win(w)
+        w.validate('unknown')                                # fx's rollback stays pending
+        res = pass_(w)
+        self.assertIn('runner-updater: rollback pending: ', res.stdout)
+        self.assertIn('it is not downloaded while the rollback of fx is pending', res.stdout)
+        self.assertEqual((self.pulls(w), os.path.exists(w.failed)), (0, False))
+        s = w.u.get()                                        # the control: ROLLBACK FAILED holds it, so nothing is pending
+        s['families']['fx']['stops'] = [stop('fx', 'ROLLBACK FAILED', version=V2)]
+        w.u.put(s)
+        res = pass_(w)
+        self.assertIn('could not be downloaded', res.stdout)
+        self.assertEqual(self.pulls(w), 1)
+
+    def test_a_signal_to_a_pass_ends_its_log_and_holds_nothing(self):
+        w = self.win()
+        w.hook('pull-hook', 'print -r -- $$ > $SCN/pull.pid\nexec /bin/sleep 600\n')
+        log = w.sb.path('pass.log')
+        p = w.sb.start(['/bin/zsh', '-f', w.r.script, 'pass', '--log', log], name='pass')
+        w.sb.wait_for(lambda: os.path.exists(os.path.join(w.scn, 'pull.pid')) or p.poll() is not None, 'the pull')
+        p.terminate()
+        self.assertEqual(p.wait(timeout=60), 143, read_text(log))
+        self.assertRegex(read_text(log), r'ended by a signal while it downloaded the base image; nothing changed\n'
+                                         r'=== end rc 143 [^\n]*\n\Z')
+        self.assertEqual((os.path.exists(w.failed), n_disable(w), journals(w)), (False, 0, []))
+
+
 class TestRecipeStops(unittest.TestCase):
     """NO BASELINE and recipe changed (PLAN D2 :143) are STOPs the pass HOLDS for a family with no candidate, so status
     shows them with `rebuild FAMILY`; it drops them when the recipe is the baseline again, and for a family with a

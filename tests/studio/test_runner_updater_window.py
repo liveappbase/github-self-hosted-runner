@@ -10,7 +10,7 @@ and fails with runner-disable's FLAG-not-put-back last line (runscaler NOT signa
 output (launchd's start), sources scn/enable-hook.N, refuses with scn/enable-refuse.N's text (empty: the stamp's), and
 records the config's mtime and sha as it is called; its --check passes. runner-start validate answers from a scenario
 (scn/validate-prehook.N runs before it reads the config, scn/validate-hook.N after). golden-build
-is a stub that makes the image in the fake tart's list (or the REAL golden-build copy with stub tart, for the --date
+is a stub that names its base and makes the image in the fake tart's list (or the REAL golden-build copy with stub tart, for the --date
 identity and an interrupt at clone and at publication); golden-gate is a stub that journals its clone and says GREEN;
 df and du are stubs. runner-journal and validate-class are the real ones; a copy of runner-journal can SIGKILL its
 caller right after it wrote one KEY (RU_KILL_AT), so a cell sees what a kill at that step boundary leaves.
@@ -132,6 +132,10 @@ if [[ ${1-} == --print-runner ]]; then
   else print -r -- "release literal $RUNNER_VERSION (no host pin)"; fi
   exit 0
 fi
+if [[ ${1-} == describe && $# == 2 ]]; then   # what it prints and its exit: scn/describe, a hook
+  [[ -f $S/describe ]] && source $S/describe
+  print -rl -- "image liveapp-mac-golden-$2" "work-vm gold-$2" "base %(base)s" "literal $RUNNER_VERSION $RUNNER_SHA"; exit 0
+fi
 [[ ${1-} == --date && $# == 2 ]] || exit 2
 [[ ! -e $F ]] || { print -r -- "golden-build: STOP the agent is enabled"; exit 1 }
 out=liveapp-mac-golden-$2 v=$RUNNER_VERSION
@@ -187,6 +191,7 @@ class Win:
         self.u = Paths(r)
         self.tools = os.path.dirname(r.script)
         self.scn = sb.mkdir('scn')
+        test.addCleanup(self.end_pull)
         self.vms = sb.mkdir('vms')
         self.pin = os.path.join(r.statedir, 'pin', FAM)
         os.makedirs(os.path.join(r.tartdir, 'vms'), exist_ok=True)
@@ -194,7 +199,7 @@ class Win:
         sb.copy_script('bin/validate-class', [])
         sb.copy_script('bin/runner-journal', [KILL_AT])           # the real one, with the kill hook (RU_KILL_AT)
         v = {'flag': r.flag, 'psd': r.psd, 'scn': self.scn, 'config': r.config, 'runner': r.runner, 'sha': SHA0, 'v': V0,
-             'pin': self.pin, 'vms': self.vms, 'log': r.runlog, 'unsig': UNSIG}
+             'pin': self.pin, 'vms': self.vms, 'log': r.runlog, 'unsig': UNSIG, 'base': gb.BASE}
         sb.stub('runner-disable', DISABLE % v, folder=self.tools)
         sb.stub('runner-enable', ENABLE % v, folder=self.tools)
         sb.stub('runner-start', START % v, folder=self.tools)
@@ -224,6 +229,7 @@ class Win:
         sb.write(os.path.join(r.psd, 'background'), ''.join(l + '\n' for l in BACKGROUND))
         sb.write(r.flag, '')
         sb.write(os.path.join(self.vms, OLD), '')
+        self.put('oci', gb.BASE)                 # the base image is on the host
         self.put('free-kib', 300 * GIB)
         self.put('img-kib', 50 * GIB)
         self.fix = {'pass': sb.write(sb.path('fix', 'pass.txt'), PASS_TEXT),
@@ -270,6 +276,15 @@ class Win:
     def output(self, name):
         """the lines of the window's NAME (build.out, gate.out)"""
         return lines_of(os.path.join(self.r.statedir, 'windows', self.windows()[0] + '.d', name))
+
+    def end_pull(self):
+        """what a red run left of a pull hook that wrote scn/pull.pid (it is in a process group of its own)"""
+        p = os.path.join(self.scn, 'pull.pid')
+        for pid in lines_of(p) if os.path.exists(p) else []:
+            try:
+                os.kill(int(pid), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
 
     # scenario
     def put(self, name, value=''):
@@ -580,6 +595,236 @@ class TestNotNow(unittest.TestCase):
         res = w.run()
         self.assertEqual(res.returncode, 5, res.stdout)
         self.assertEqual(w.family(), None)
+
+
+class TestBaseBeforeCiStops(unittest.TestCase):
+    """THE BASE: a base image that `tart list --source oci` does not name is downloaded before every other check and
+    before runner-disable, with CI on; then step 1 runs again. A download that fails or is late is "not now": no child,
+    no folder, no runner-disable."""
+
+    PULL = ['pull', gb.BASE]
+    FAST = [('PULL_WAIT=3600', 'PULL_WAIT=1'), ('PULL_POLL=1 ', 'PULL_POLL=0.1 '), ('PULL_GRACE=10 ', 'PULL_GRACE=1 ')]
+
+    def win(self, hook=None, **kw):
+        w = Win(self, **kw)
+        os.remove(os.path.join(w.scn, 'oci'))
+        w.put('free-kib', 400 * GIB)
+        if hook:
+            w.hook('pull-hook', hook)
+        return w
+
+    def pulls(self, w):
+        return [c for c in w.calls('tart') if c[0] == 'pull']
+
+    def failed(self, w):
+        return os.path.join(w.r.statedir, 'download-failed')
+
+    def nothing(self, w, flag=True):
+        """no window, no folder of one, CI as it was"""
+        self.assertEqual((w.calls('runner-disable'), w.enables(), w.builds(), w.validates()), ([], [], [], []))
+        self.assertEqual(os.listdir(os.path.join(w.r.statedir, 'windows')), [])
+        self.assertEqual((os.path.exists(w.u.window), os.path.exists(w.r.flag), w.family()), (False, flag, None))
+
+    def not_now(self, w, why, cmd='rebuild', flag=True):
+        res = w.run(cmd)
+        self.assertEqual(res.returncode, 5, res.stdout + res.stderr)
+        line, = [l for l in res.stdout.splitlines() if ': not now: ' in l]
+        self.assertTrue(line.startswith('runner-updater: %s %s: not now: %s' % (cmd, FAM, why)), line)
+        self.assertTrue(line.endswith('; nothing changed'), line)
+        self.nothing(w, flag)
+        return res, line
+
+    def seen(self, w):
+        """the tools the window called, in order (the pull hook and the stubs' own logs): from scn/order"""
+        return lines_of(os.path.join(w.scn, 'order'))
+
+    def test_the_download_is_before_every_check_and_before_runner_disable(self):
+        for cmd in ('rebuild', 'switch-now'):
+            with self.subTest(cmd=cmd):
+                w = self.win()
+                note = '[[ -e %s ]] && f=on || f=off; print -r -- "%%s $f" >> $%%s/order\n' % w.r.flag
+                w.hook('pull-hook', note % ('pull', 'SCN'))
+                w.hook('validate-prehook.1', note % ('validate', 'S'))
+                w.hook('check-hook.1', note % ('check', 'S'))
+                w.hook('disable-hook.1', note % ('disabled', 'S'))
+                w.hook('build-hook', note % ('build', 'S'))
+                res = w.ok(cmd)
+                self.assertEqual(self.seen(w), ['pull on', 'check on', 'validate on', 'disabled off', 'build off'])
+                self.assertEqual(self.pulls(w), [self.PULL])
+                out = res.stdout
+                self.assertRegex(out, r'window: downloading the base image %s \(about 34 GB, up to 60 min\); CI goes on '
+                                      r'meanwhile\n' % gb.BASE)
+                self.assertRegex(out, r'window: the base image is downloaded \(\d+ s\)\n')
+                self.assertLess(out.index('is downloaded'), out.index('window: DISK: free 400 GiB >= 250 GiB'))
+                self.assertEqual(w.keys(), HAPPY_KEYS)
+
+    def test_control_a_listed_base_is_not_downloaded(self):
+        w = self.win('exit 1\n')
+        w.put('oci', gb.BASE)
+        w.put('free-kib', 250 * GIB)            # no room for a download is needed
+        w.ok()
+        self.assertEqual(self.pulls(w), [])
+
+    def test_the_base_is_the_one_the_releases_builder_names(self):
+        w = self.win()
+        other = 'example.com/base@sha256:' + '7' * 64
+        w.hook('describe', 'print -r -- "base %s"; exit 0\n' % other)
+        w.ok()
+        self.assertEqual(self.pulls(w), [['pull', other]])
+        self.assertIn(['describe', today()], w.calls('golden-build'))
+
+    def test_a_describe_that_does_not_name_one_base_changes_nothing(self):
+        good = 'print -r -- "base %s"\n' % gb.BASE
+        for name, hook in (('an older builder', 'print -r -- "golden-build: STOP usage: golden-build [--date YYYYMMDD]"; exit 1\n'),
+                           ('a failure after a good line', good + 'exit 1\n'),
+                           ('no base line', 'print -r -- "image x"; exit 0\n'),
+                           ('two base lines', good * 2 + 'exit 0\n'),
+                           ('no digest', 'print -r -- "base example.com/base:latest"; exit 0\n')):
+            with self.subTest(name):
+                w = self.win()
+                w.hook('describe', hook)
+                res = w.run()
+                self.assertEqual(res.returncode, 1, res.stdout)
+                line, = stop_lines(res.stdout)
+                self.assertIn('STOP check failed: pre-window: golden-build describe %s ' % today(), line)
+                if name == 'an older builder':
+                    self.assertIn('golden-build: STOP usage', line)
+                self.assertEqual((self.pulls(w), w.calls('runner-disable'), w.windows()), ([], [], []))
+                self.assertTrue(os.path.exists(w.r.flag))
+
+    def test_a_failed_download_is_not_now_and_the_same_command_tries_again(self):
+        for cmd in ('rebuild', 'switch-now'):
+            with self.subTest(cmd=cmd):
+                w = self.win('print -r -- "pulling manifest..."; print -u2 -r -- "Error: the registry is down"; exit 1\n')
+                res, line = self.not_now(w, 'DOWNLOAD: the base image %s ' % gb.BASE, cmd)
+                self.assertIn('tart pull exit 1: Error: the registry is down', line)
+                self.assertIn('run `runner-updater %s %s` again' % (cmd, FAM), line)
+                self.assertFalse(os.path.exists(self.failed(w)))     # a person's try holds no pass
+                self.not_now(w, 'DOWNLOAD: ', cmd)
+                self.assertEqual(self.pulls(w), [self.PULL] * 2)
+                os.remove(os.path.join(w.scn, 'pull-hook'))
+                w.ok(cmd)
+
+    def test_a_pull_that_leaves_no_listed_base_is_not_now(self):
+        w = self.win('exit 0\n')                 # it says 0 and adds nothing to the list
+        self.not_now(w, 'DOWNLOAD: ')
+        self.assertEqual(self.pulls(w), [self.PULL])
+
+    def test_a_late_download_is_ended_with_its_children(self):
+        for name, trap in (('TERM ends it', ''), ('it ignores TERM', "trap '' TERM\n")):
+            with self.subTest(name):
+                w = self.win(trap + 'print -r -- $$ > $SCN/pull.pid\n/bin/sleep 600 &\nprint -r -- $! >> $SCN/pull.pid\n'
+                                    '/bin/sleep 600\n', extra_rewrites=self.FAST)
+                t0 = time.monotonic()
+                res, line = self.not_now(w, 'DOWNLOAD: ')
+                self.assertLess(time.monotonic() - t0, 60)
+                self.assertIn('did not end within ', line)
+                self.gone(w)
+
+    def gone(self, w):
+        for pid in lines_of(os.path.join(w.scn, 'pull.pid')):
+            ps = subprocess.run(['/bin/ps', '-o', 'stat=', '-p', pid], capture_output=True, text=True).stdout.strip()
+            self.assertTrue(ps == '' or ps.startswith('Z'), (pid, ps))
+
+    def test_a_clock_set_back_does_not_make_the_limit_longer(self):
+        w = self.win('/bin/sleep 600\n', extra_rewrites=self.FAST,
+                     win_rewrites=[('(( end = EPOCHSECONDS + PULL_WAIT ))', '(( end = EPOCHSECONDS + 999999 ))')])
+        self.not_now(w, 'DOWNLOAD: ')
+
+    BLOCK = 'print -r -- $$ > $SCN/pull.pid.new\n/bin/mv $SCN/pull.pid.new $SCN/pull.pid\n'
+
+    def blocked(self, w, cmd=('rebuild', FAM)):
+        """a run of CMD whose pull waits until scn/go exists"""
+        w.hook('pull-hook', self.BLOCK + 'until [[ -e $SCN/go ]]; do /bin/sleep 0.05; done\n')
+        p = w.sb.start(['/bin/zsh', '-f', w.r.script] + list(cmd), name='win')
+        w.sb.wait_for(lambda: os.path.exists(os.path.join(w.scn, 'pull.pid')) or p.poll() is not None, 'the pull')
+        self.assertIsNone(p.poll(), w.sb.output('win'))
+        return p
+
+    def test_a_signal_during_the_download_leaves_no_process_and_no_folder(self):
+        for sig, group in ((signal.SIGTERM, False), (signal.SIGINT, True), (signal.SIGHUP, True)):
+            with self.subTest(sig=sig):
+                w = self.win()
+                p = self.blocked(w)
+                (os.killpg if group else os.kill)(p.pid, sig)
+                self.assertEqual(p.wait(timeout=60), 128 + sig, w.sb.output('win'))
+                self.gone(w)
+                self.nothing(w)
+
+    def test_an_interrupt_before_the_group_is_known_ends_the_download_too(self):
+        w = self.win(win_rewrites=[('& echo $!', '& /bin/sleep 1; echo $!')])
+        p = self.blocked(w)
+        os.killpg(p.pid, signal.SIGINT)
+        self.assertEqual(p.wait(timeout=60), 130, w.sb.output('win'))
+        self.gone(w)
+        self.nothing(w)
+
+    def test_the_other_runs_cope_while_it_downloads(self):
+        w = self.win()
+        p = self.blocked(w)
+        res = w.r.cmd('pass', ok=False)
+        self.assertEqual((res.returncode, res.stdout), (0, 'runner-updater: pass: another run holds the updater lock; this '
+                                                           'pass ends\n'))
+        self.assertIn('the updater is ON', w.status())
+        lock = subprocess.run(['/usr/bin/lockf', '-k', '-s', '-t', '0', w.r.lock, '/usr/bin/true'])
+        self.assertEqual(lock.returncode, 0, 'the runner lock is held: CI could not start again')
+        w.put('go')
+        self.assertEqual(p.wait(timeout=120), 0, w.sb.output('win'))
+
+    def test_ci_disabled_during_the_download_is_not_now(self):
+        for cmd in ('rebuild', 'switch-now'):
+            with self.subTest(cmd=cmd):
+                w = self.win()
+                w.hook('pull-hook', '/bin/rm -f %s\n' % w.r.flag)
+                self.not_now(w, 'START STATE: CI is disabled (%s is absent)' % w.r.flag, cmd, flag=False)
+                self.assertEqual(self.pulls(w), [self.PULL])
+
+    def test_ci_disabled_before_it_starts_no_download(self):
+        w = self.win()
+        os.remove(w.r.flag)
+        self.not_now(w, 'START STATE: CI is disabled (%s is absent)' % w.r.flag, flag=False)
+        self.assertEqual(self.pulls(w), [])
+
+    def test_a_config_edited_during_the_download_is_not_now_then_the_next_run_uses_it(self):
+        w = self.win()
+        w.hook('pull-hook', 'print -r -- "# a hand edit" >> %s\n' % w.r.config)
+        self.not_now(w, '%s changed during the download' % w.r.config)
+        os.utime(w.r.config, (P[2] - 60, P[2] - 60))        # runscaler started after it
+        w.ok()
+        self.assertEqual(w.config_now(), switched_config(w.pre + b'# a hand edit\n', 'liveapp-mac-golden-' + today()))
+        self.assertEqual(self.pulls(w), [self.PULL])
+
+    def test_step_1_runs_again_after_the_download(self):
+        w = self.win()                          # an output of today's name appears meanwhile
+        w.hook('pull-hook', ': > $VMS/liveapp-mac-golden-%s\n' % today())
+        res = w.run()
+        self.assertEqual(res.returncode, 1, res.stdout)
+        self.assertIn('STOP check failed: pre-window: liveapp-mac-golden-%s already exists' % today(), res.stdout)
+        self.assertEqual(w.calls('runner-disable'), [])
+
+    def test_the_date_is_read_again_after_the_download(self):
+        w = self.win(win_rewrites=[("date=$(strftime '%Y%m%d' $EPOCHSECONDS)",
+                                    "date=$(strftime '%Y%m%d' $(( EPOCHSECONDS + $(/bin/cat $LOGDIR/later 2>/dev/null || print 0) )))")])
+        w.hook('pull-hook', 'print 86400 > %s/later\n' % w.r.logdir)
+        w.ok()
+        d = time.strftime('%Y%m%d', time.gmtime(time.time() + 86400))
+        self.assertEqual((w.value('date'), w.builds()), (d, [['--date', d]]))
+        self.assertEqual(w.config_now(), switched_config(w.pre, 'liveapp-mac-golden-' + d))
+
+    def test_a_disk_between_the_two_sums_is_refused_before_the_download(self):
+        w = self.win()
+        w.put('free-kib', 295 * GIB - 1)         # 294 GiB: enough for the window (250), not for the download too
+        res = w.run()
+        self.assertEqual(res.returncode, 1, res.stdout)
+        self.assertIn("runner-updater: STOP DISK: free disk 294 GiB < 295 GiB (the builder's floor 200 GiB + the image %s "
+                      '50 GiB + the base image to download 45 GiB)' % OLD, res.stdout)
+        self.assertEqual((self.pulls(w), w.calls('runner-disable')), ([], []))
+
+    def test_control_a_disk_at_the_larger_sum_downloads(self):
+        w = self.win()
+        w.put('free-kib', 295 * GIB)
+        w.ok()
+        self.assertEqual(self.pulls(w), [self.PULL])
 
 
 class TestPreWindowStops(unittest.TestCase):

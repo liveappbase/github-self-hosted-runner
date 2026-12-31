@@ -98,7 +98,8 @@
 #            RESIDUALS, named (S3b-4b r2): time with no pass at all (the host off or asleep, or no timer, for more than
 #            2 h while a rollback is pending) still counts against the 2-h rollback bound, as a pass that found the
 #            lock held does (another family's switch window holds it, up to 30 min longer while GitHub's API does not
-#            answer its target's validate: TARGET_WAIT): the first pass after it holds ROLLBACK FAILED with no try
+#            answer its target's validate: TARGET_WAIT; a download of the base image, up to PULL_WAIT, starts in no
+#            pass that has a rollback pending): the first pass after it holds ROLLBACK FAILED with no try
 #            (`retry FAMILY` starts the 2 h again). After PINNED RUNNER RETIRED the family runs the retired image, so
 #            the next release's window journals it as its old image, and an R1 rollback of that release goes back to it
 #            (PLAN D5 FAMILY LINES: no rule; ROLLED BACK and the watchdog's STALE ask a person).
@@ -119,7 +120,8 @@
 #            one FAMILY's NO IDLE STOP holds (its version and sha256), else FAMILY's current version (as rebuild).
 #            Both refuse while the updater is OFF. Their release is due from now, so they never raise NO IDLE (a pass
 #            of a later release gives ru_window the release's eligibility date). Exit 0 switched (the window closed on
-#            the new image), 1 a STOP or a REFUSE, 5 not now (START STATE, PRE-VALIDATE or IDLE: nothing changed).
+#            the new image), 1 a STOP or a REFUSE, 5 not now (the base image's download, START STATE, PRE-VALIDATE or
+#            IDLE: nothing changed).
 #   back FAMILY        ONE rollback window started by a person (bin/runner-updater-window, ru_rb_window, its header):
 #            FAMILY's sets go back to its `previous` image, before an ACCEPT (the candidate: the D10 rehearsal) or after
 #            it while back_until holds; else REFUSE. It rejects the version it leaves only when that is newer than the
@@ -140,7 +142,7 @@
 #            clears the STOPs and says why it accepts nothing. A STOP whose line names another step, and another
 #            family's, stay; a version a PINNED RUNNER RETIRED STOP still holds stays rejected; the connect-only count
 #            stays. It starts nothing, says the next pass may proceed only when no STOP of the family is left (else it
-#            names them), and it runs while the updater is OFF too.
+#            names them), and it runs while the updater is OFF too. It removes PULL_FAILED: the next pass may download.
 # RECOVER FIRST: an open window journal (WINDOW) that no run holds (the window holds the updater lock for its whole run,
 # so a run that took the lock and finds one found an interrupted window): pass, rebuild, switch-now, back, retry, on and
 # off end it
@@ -193,8 +195,8 @@
 # Exit: 0 done; 1 a REFUSE (the state folder or its list, a state it does not read, a fact it cannot read, an --observe
 # it cannot do, off while a window is open) or a STOP (a write that failed, the core could not decide, a window's STOP,
 # RECOVER's STOP or a journal it leaves open); 2 usage; 3 STOP untested jq; 4 WAIT (a state of another format, or with a member this release does
-# not read, or a core program that waits); 5 not now (rebuild, switch-now). A pass that finds the lock held, or the
-# updater OFF: 0.
+# not read, or a core program that waits); 5 not now (rebuild, switch-now); 129, 130 or 143: HUP, INT or TERM during a
+# download of the base image, which it ended (nothing changed). A pass that finds the lock held, or the updater OFF: 0.
 # Constants:
 #   RUNNER       runscaler, as runner-start execs it ("RUNNER run --config CONFIG" is the process it looks for)
 #   CONFIG       runscaler's config; RUNLOG, runscaler's own log, is runner.log beside the config: the config pins
@@ -205,7 +207,8 @@
 #                pass folder); PASSDIR = pass/ (a pass's facts, log text, /healthz reads, core state copy and each
 #                program's output); LOCKFILE = lock (the updater lock); PROTECTED = protected (golden-prune reads it);
 #                PINDIR = pin/ (golden-build's host pins, one file per image family); WINDOW = window (the open
-#                window's journal, S3b-3's: absent when no window is open); ACTIONS = actions (the updater's action
+#                window's journal, S3b-3's: absent when no window is open); PULL_FAILED = download-failed (one line, the
+#                EPOCH a pass's download of the base image failed: bin/runner-updater-window, THE BASE); ACTIONS = actions (the updater's action
 #                journal, written only through runner-journal)
 #   FAMILIES     the host's families file (bin/runner-updater-lib, ru_families)
 #   PATH         its own, set at the top (the system folders): it never depends on the caller's PATH, so the weekly
@@ -219,7 +222,8 @@
 #   the window's: FLAG (the agent's flag), REAL (tart), REALRUN, LOGDIR (golden-build's logs), TARTDIR (Tart's home:
 #                its volume's free disk, TARTDIR/vms/IMAGE's size), BIN (the installed tools: the hand lines), LOCK (the
 #                runner lock: the config edit holds it), DF DU, FLOOR_GIB (golden-build's floor), VALIDATE_GAP,
-#                TARGET_GAP, TARGET_WAIT, CLOSE_WAIT, CLOSE_POLL, MTIME_WAIT (seconds), WINDOWS (STATEDIR/windows: the
+#                TARGET_GAP, TARGET_WAIT, CLOSE_WAIT, CLOSE_POLL, MTIME_WAIT, PULL_WAIT, PULL_POLL, PULL_GRACE, PULL_HOLD
+#                (seconds), BASE_GIB (the room a download of the base image needs), WINDOWS (STATEDIR/windows: the
 #                closed journals, and each window's folder ID.d), BUILDERS (the families whose builder is wired)
 #   RECOVER's:   RECOVER_WAIT (its one bound, 75 min), RECOVER_POLL (seconds between its reads), LSOF (it reads every
 #                open file of ci's processes; runner-lock-free sets the same)
@@ -270,6 +274,12 @@ CLOSE_WAIT=600      # seconds the window waits for its target to run (D1: 10 min
 CLOSE_POLL=5        # seconds between two reads of that wait
 MTIME_WAIT=10       # seconds the window waits for the clock to pass the config's mtime; further ahead: STOP
 ROLLBACK_BOUND=7200 # seconds a rollback that cannot start (or whose target validates UNKNOWN) is tried again: 2 h
+BASE_GIB=45         # the base image on disk (measured: about 41), when a window must download it
+PULL_WAIT=3600      # seconds a download of the base image may run (CI is on): 60 min
+PULL_POLL=1         # seconds between two reads of that wait
+PULL_GRACE=10       # seconds a download that is ended has after TERM; then KILL (launchd's own is 20 s)
+PULL_HOLD=3600      # seconds no pass tries a download again after a pass's download failed: 1 h
+PULL_FAILED=$STATEDIR/download-failed
 RECOVER_WAIT=4500   # seconds RECOVER waits (one bound, 75 min) for the window's tools, VMs and the runner lock
 RECOVER_POLL=10     # seconds between two of RECOVER's reads in that wait
 LSOF=/usr/sbin/lsof # RECOVER reads every open file of ci's processes with it (as runner-lock-free does)
@@ -619,6 +629,7 @@ do_retry() {
       | .rejected = [(.rejected // [])[] | select(. as $v | any($left[]; .stop == "PINNED RUNNER RETIRED" and .version == $v))]
       | if $acc then accept($now) else . end)' \
       --arg f $family --argjson i $idx --argjson acc $([[ $acc == true ]] && print true || print false) --argjson now $now
+  /bin/rm -f -- $PULL_FAILED
   if [[ $acc == (rollback|stop|pending) ]]; then
     cv=$(print -r -- $ru_state | $JQ -r --arg f $family '.families[$f].candidate.version')
     case $acc in
