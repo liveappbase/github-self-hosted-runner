@@ -616,6 +616,7 @@ class TestFailedDownload(unittest.TestCase):
                 if tried:                                    # this pull failed: the old `late` does not stay
                     self.assertRegex(read_text(w.failed), r'\A\d+\n\Z')
                     self.assertNotIn(' by hand ', w.last)
+                    self.assertIn('no pass tries it again for 1 h', w.last)
 
     def test_a_late_download_holds_a_pass_for_24_h_while_a_person_pulls_by_hand(self):
         def late():
