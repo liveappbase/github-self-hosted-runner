@@ -128,9 +128,9 @@
 #            restored image's, and holds no ROLLED BACK. It refuses while the updater is OFF. Exit 0 rolled back, 1 a
 #            STOP or a REFUSE, 5 pending (CI disabled by a person, or the target's validate UNKNOWN: nothing changed).
 #   retry FAMILY       clears the family's rejection and every STOP it holds whose line (status.jq's: D7's lines) names
-#            `runner-updater retry FAMILY`: check failed, ROLLED BACK, JOBS FAIL ON THE NEW IMAGE, NO EVIDENCE, and
-#            ROLLBACK FAILED (its hand line, whatever step raised it; clearing it also removes r1_since, so the 2-h
-#            bound starts again). A JOBS FAIL ON THE NEW IMAGE of the family's candidate that it clears IS the person's
+#            `runner-updater retry FAMILY`: check failed, ROLLED BACK, JOBS FAIL ON THE NEW IMAGE, NO EVIDENCE, a
+#            NO IDLE that waited for PRE-VALIDATE or for the base image's download, and ROLLBACK FAILED (its hand line,
+#            whatever step raised it; clearing it also removes r1_since, so the 2-h bound starts again). A JOBS FAIL ON THE NEW IMAGE of the family's candidate that it clears IS the person's
 #            ACCEPT (PLAN D7, 11-04): the same writes as KEEP's ACCEPT (accept_jq) in the same state write, the
 #            protected list, and while ON the pin by D2's ONE RULE (pass_pin, which reads the families file: a pin
 #            that follows the rule stays byte-equal). NO EVIDENCE accepts nothing (the candidate stays under

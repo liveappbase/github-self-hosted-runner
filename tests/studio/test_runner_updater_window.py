@@ -1362,10 +1362,15 @@ class TestTargetHoldsTheRunnerLock(unittest.TestCase):
         w.sb.write(e.script, text)
         said = w.sb.path('person.out')
         w.validate('api', call=2)
-        w.hook('validate-hook.2', '/bin/zsh -f %s > %s 2>&1\nprint -r -- "rc $?" >> %s\n' % (e.script, said, said))
+        shown = w.sb.path('status.out')
+        w.hook('validate-hook.2', '/bin/zsh -f %s > %s 2>&1\nprint -r -- "rc $?" >> %s\n/bin/zsh -f %s status > %s 2>&1\n'
+               % (e.script, said, said, w.r.script, shown))
         w.ok()
         self.assertEqual(lines_of(said), ['runner-enable: REFUSE the runner lock is not free (held): runscaler, an '
-                                          'install, wall-check, golden-build or golden-gate is running', 'rc 1'])
+                                          'install, wall-check, golden-build or golden-gate is running, or an updater '
+                                          'window holds it: `runner-updater status` then shows an open window journal, '
+                                          'and the lock is free when that window ends', 'rc 1'])
+        self.assertIn('runner-updater: status: a window journal is open: ', read_text(shown))   # what the refusal names
         self.assertEqual((len(w.calls('runner-disable')), len(w.enables())), (1, 1))
         self.assertEqual(w.config_now(), switched_config(w.pre, 'liveapp-mac-golden-' + today()))
         os.remove(w.r.flag)                              # the control: the same script writes FLAG once the lock is free
@@ -1398,6 +1403,13 @@ class TestTargetHoldsTheRunnerLock(unittest.TestCase):
         self.assertEqual(lines_of(os.path.join(w.scn, 'in-the-wait')), ['held'])
         res = w.sb.run(['/bin/zsh', '-f', os.path.join(w.tools, 'runner-lock-free')])
         self.assertEqual(res.stdout.split(), ['free'], res.stderr)
+
+    def test_a_lock_somebody_holds_with_ci_on_closes_the_window(self):
+        w = Win(self)
+        w.hook('check-hook.2', ': > %s\n' % w.r.flag)       # a person's CI: FLAG is back, and runscaler holds the lock
+        hold_runner_lock(w)
+        self.flag_wins(w, tries=0, image=True)
+        self.assertIn('the runner lock %s is held: ' % w.r.lock, w.value('stop'))
 
     def test_a_lock_somebody_holds_leaves_the_journal_open_for_recover(self):
         w = Win(self)
