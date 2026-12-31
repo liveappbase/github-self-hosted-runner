@@ -9,8 +9,8 @@
 # bin/runner-updater-lib, exports TZ=UTC and LC_ALL=C, and sets (bin/runner-updater's header has the values): RUNNER
 # CONFIG RUNLOG FAMILIES JQ PS CURL HEALTHZ_GAP DD CORE STATE PROTECTED WINDOW WINDOWS PINDIR RELBIN FLAG REAL REALRUN
 # LOGDIR TARTDIR BIN LOCK DF DU FLOOR_GIB VALIDATE_GAP TARGET_GAP TARGET_WAIT CLOSE_WAIT CLOSE_POLL MTIME_WAIT BASE_GIB
-# PULL_WAIT PULL_POLL PULL_GRACE PULL_HOLD PULL_FAILED, for RECOVER RECOVER_WAIT RECOVER_POLL LSOF, and for the rollback
-# window ROLLBACK_BOUND ACTIONS.
+# PULL_WAIT PULL_POLL PULL_GRACE PULL_HOLD PULL_HOLD_LATE PULL_FAILED, for RECOVER RECOVER_WAIT RECOVER_POLL LSOF, and
+# for the rollback window ROLLBACK_BOUND ACTIONS.
 #
 # ru_window FAMILY VERSION SHA256 MODE SINCE COMMAND [RECIPE] — ONE switch window: FAMILY's sets go from the image they
 #   run (the old image) to a new image its builder makes with runner VERSION (the tarball's SHA256). MODE: idle (the
@@ -42,9 +42,11 @@
 #      CI runs, with no limit; the next window then finds the base and downloads nothing. HUP, INT or TERM to this run:
 #      the same end, the window's folder goes, and the run exits 129, 130 or 143. What a killed pull leaves in Tart's
 #      tmp folder, the next tart command that is not a pull or a clone removes. ONLY A PASS waits: its failed download
-#      is a line in PULL_FAILED (`late` in it: a late one), and no pass downloads for PULL_HOLD s after it (no file, one
-#      it cannot read, or a time ahead of the clock: it tries); nor while another family's R1 rollback is pending (its
-#      2-h bound runs; one that ROLLBACK FAILED holds is not). A download that ends well and `retry` remove the file.
+#      is a line in PULL_FAILED (`late` in it: a late one), and no pass downloads for PULL_HOLD s after it, for
+#      PULL_HOLD_LATE s after a late one: the pull by hand takes more than PULL_WAIT, and what it has on the disk
+#      already would be asked for again (no file, one it cannot read, or a time ahead of the clock: it tries); nor while
+#      another family's R1 rollback is pending (its 2-h bound runs; one that ROLLBACK FAILED holds is not). A window of
+#      any command that finds the base listed, and `retry`, remove the file.
 #   2. START STATE: FLAG present, one runscaler running, the config installed (its mtime) before that runscaler
 #      started (whole seconds), and every family set ready on one /healthz read (a set not ready for 24 h by the core
 #      state's not_ready_since is excused). Else not now.
@@ -733,7 +735,7 @@ ru_w_nobase() {
 # DATE DONE (1: this call's download ran) -> 0 the base is on this host; 10 it was downloaded: step 1 again; 1 or 2:
 # ru_window's return
 ru_w_base() {
-  local t rc base at=0 other late= hand
+  local t rc base at=0 other late= hold=$PULL_HOLD hand
   local -a l
   t=$($RELBIN/golden-build describe $1 2>/dev/null)
   rc=$?
@@ -747,7 +749,7 @@ ru_w_base() {
   t=$(ru_tart list --source oci -q 2>/dev/null) \
     || { ru_w_stop "check failed" "pre-window: tart list --source oci failed"; ru_w_hold_stops; return 1 }
   l=(${(f)t})
-  (( ! ${l[(Ie)$base]} )) || return 0
+  (( ! ${l[(Ie)$base]} )) || { /bin/rm -f -- $PULL_FAILED; return 0 }
   if (( ! $2 )); then
     if [[ ! -e $FLAG ]]; then
       ru_w_notnow "START STATE: CI is disabled ($FLAG is absent)"
@@ -756,10 +758,11 @@ ru_w_base() {
     if [[ $ru_w_cmd == pass ]]; then
       { at=$(<$PULL_FAILED) } 2>/dev/null
       [[ $at =~ '^([0-9]{1,12})( late)?$' ]] && at=$match[1] late=$match[2] || at=
-      if [[ -n $at ]] && (( at <= EPOCHSECONDS && EPOCHSECONDS - at < PULL_HOLD )); then
-        t="failed at $(strftime '%H:%M UTC' $at)"
-        [[ -z $late ]] || t="was ended at $(strftime '%H:%M UTC' $at), after $(( PULL_WAIT / 60 )) min: $hand"
-        ru_w_nobase "the base image is not on this host, and its download $t: no pass tries it again before $(strftime '%H:%M UTC' $(( at + PULL_HOLD )))"
+      [[ -z $late ]] || hold=$PULL_HOLD_LATE
+      if [[ -n $at ]] && (( at <= EPOCHSECONDS && EPOCHSECONDS - at < hold )); then
+        t="failed at $(strftime '%Y-%m-%d %H:%M UTC' $at)"
+        [[ -z $late ]] || t="was ended at $(strftime '%Y-%m-%d %H:%M UTC' $at), after $(( PULL_WAIT / 60 )) min: $hand"
+        ru_w_nobase "the base image is not on this host, and its download $t: no pass tries it again before $(strftime '%Y-%m-%d %H:%M UTC' $(( at + hold )))"
         return $?
       fi
       other=$(print -r -- $ru_state | $JQ -r --arg f $ru_w_fam '[.families | to_entries[] | select(.key != $f and .value.r1_since != null)
@@ -768,21 +771,20 @@ ru_w_base() {
     fi
     if ! ru_w_disk $ru_w_old $BASE_GIB; then ru_w_stop DISK $REPLY; ru_w_hold_stops; return 1; fi
     ru_wsay "downloading the base image $base (up to $(( PULL_WAIT / 60 )) min); CI goes on meanwhile"
-    at=$EPOCHSECONDS late=
+    at=$EPOCHSECONDS late= hold=$PULL_HOLD
     ru_w_pull $base
     rc=$?
     if (( rc == 0 )); then
       ru_wsay "the base image is downloaded ($(( EPOCHSECONDS - at )) s)"
-      /bin/rm -f -- $PULL_FAILED
       return 10
     fi
     t=$REPLY
-    (( rc != 2 )) || late=' late'
+    (( rc != 2 )) || late=' late' hold=$PULL_HOLD_LATE
   else t="tart does not list it after its pull"
   fi
   if [[ $ru_w_cmd == pass ]]; then
     ru_write $PULL_FAILED $EPOCHSECONDS$late$'\n' || ru_wsay "$PULL_FAILED cannot be written ($REPLY): the next pass tries again"
-    ru_w_nobase "the base image $base could not be downloaded: $t${late:+: $hand}: no pass tries it again for $(( PULL_HOLD / 60 )) min"
+    ru_w_nobase "the base image $base could not be downloaded: $t${late:+: $hand}: no pass tries it again for $(( hold / 3600 )) h"
   else ru_w_nobase "the base image $base could not be downloaded: $t: ${late:+$hand, then }run \`runner-updater $ru_w_cmd $ru_w_fam\` again"
   fi
 }

@@ -567,7 +567,7 @@ class TestDueSince(unittest.TestCase):
 
 class TestFailedDownload(unittest.TestCase):
     """THE BASE in a pass (its other cells: test_runner_updater_window, TestBaseBeforeCiStops): after a pass's failed
-    download no pass tries it for 1 h; a person's command does. It counts to NO IDLE. None starts while another family's
+    download no pass tries it for 1 h (24 h after a late one); a person's command does. It counts to NO IDLE. None starts while another family's
     rollback is pending."""
 
     def win(self, w=None):
@@ -583,6 +583,7 @@ class TestFailedDownload(unittest.TestCase):
 
     def not_now(self, w, why, at=None):
         res = pass_(w, at)
+        w.last = res.stdout
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn('runner-updater: pass %s: not now: DOWNLOAD: ' % FAM, res.stdout)
         self.assertIn(why, res.stdout)
@@ -592,7 +593,7 @@ class TestFailedDownload(unittest.TestCase):
     def test_a_second_pass_within_the_hour_does_not_try_but_a_person_does(self):
         w = self.win()
         t = int(time.time())
-        self.not_now(w, 'tart pull exit 1: Error: the registry is down: no pass tries it again for 60 min')
+        self.not_now(w, 'tart pull exit 1: Error: the registry is down: no pass tries it again for 1 h')
         self.assertTrue(t <= int(read_text(w.failed)) <= time.time())
         self.not_now(w, 'its download failed at ')
         self.assertEqual(self.pulls(w), 1)
@@ -605,12 +606,37 @@ class TestFailedDownload(unittest.TestCase):
     def test_the_hold_is_over_after_1_h_and_never_longer(self):
         now = int(time.time())
         for name, text, tried in (('50 min old', now - 50 * MIN, 0), ('1 h old', now - HOUR, 1),
+                                  ('2 h old', now - 2 * HOUR, 1), ('a late one 25 h old', '%d late' % (now - 25 * HOUR), 1),
                                   ('a clock set back', now + 2 * HOUR, 1), ('not a time', 'x', 1), ('empty', '', 1)):
             with self.subTest(name):
                 w = self.win()
                 w.sb.write(w.failed, '%s\n' % text)
                 self.not_now(w, 'its download failed at ' if not tried else 'could not be downloaded')
                 self.assertEqual(self.pulls(w), tried)
+                if tried:                                    # this pull failed: the old `late` does not stay
+                    self.assertRegex(read_text(w.failed), r'\A\d+\n\Z')
+                    self.assertNotIn(' by hand ', w.last)
+
+    def test_a_late_download_holds_a_pass_for_24_h_while_a_person_pulls_by_hand(self):
+        def late():
+            w = self.win()
+            w.sb.write(w.failed, '%d late\n' % (time.time() - 2 * HOUR))
+            return w
+        w = late()
+        w.put('free-kib', 294 * 1048576)                     # the pull by hand has used a part of the 45 GiB
+        self.not_now(w, 'its download was ended at ')
+        self.assertEqual(self.pulls(w), 0)
+        w.put('oci', gb.BASE)                                # it ended
+        self.assertIn('runner-updater: pass: switched %s to ' % FAM, pass_(w).stdout)
+        self.assertEqual((self.pulls(w), os.path.exists(w.failed)), (0, False))
+        w = late()                                           # `retry` permits one try, `rebuild` is not held
+        w.r.cmd('retry', FAM)
+        self.not_now(w, 'could not be downloaded')
+        self.assertEqual(self.pulls(w), 1)
+        w = late()
+        os.remove(os.path.join(w.scn, 'pull-hook'))
+        self.assertEqual(w.run('rebuild').returncode, 0)
+        self.assertEqual(self.pulls(w), 1)
 
     def test_a_record_it_cannot_read_or_write_holds_nothing(self):
         w = self.win()
@@ -641,9 +667,10 @@ class TestFailedDownload(unittest.TestCase):
         w.hook('pull-hook', rig.LATE)
         hand = 'run `%s pull %s` by hand as ci, while CI runs (no time limit)' % (w.sb.path('fake', 'tart'), gb.BASE)
         t = int(time.time())
-        self.not_now(w, hand + ': no pass tries it again for 60 min', t)
-        self.not_now(w, hand + ': no pass tries it again before ', t)
-        res = pass_(w, t + 3 * DAY)                          # within the hour of the window's own clock
+        self.not_now(w, hand + ': no pass tries it again for 24 h', t)
+        at = int(read_text(w.failed).split()[0])
+        self.not_now(w, hand + ': no pass tries it again before ' + time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(at + DAY)), t)
+        res = pass_(w, t + 3 * DAY)                          # within the 24 h of the window's own clock
         self.assertEqual(res.returncode, 1, res.stdout)
         line, = [l for l in w.status().splitlines() if l.startswith(FAM + ': STOP NO IDLE')]
         self.assertIn(hand, line)

@@ -223,9 +223,10 @@
 #   the window's: FLAG (the agent's flag), REAL (tart), REALRUN, LOGDIR (golden-build's logs), TARTDIR (Tart's home:
 #                its volume's free disk, TARTDIR/vms/IMAGE's size), BIN (the installed tools: the hand lines), LOCK (the
 #                runner lock: the config edit holds it), DF DU, FLOOR_GIB (golden-build's floor), VALIDATE_GAP,
-#                TARGET_GAP, TARGET_WAIT, CLOSE_WAIT, CLOSE_POLL, MTIME_WAIT, PULL_WAIT, PULL_POLL, PULL_GRACE, PULL_HOLD
-#                (seconds), BASE_GIB (the room a download of the base image needs), WINDOWS (STATEDIR/windows: the
-#                closed journals, and each window's folder ID.d), BUILDERS (the families whose builder is wired)
+#                TARGET_GAP, TARGET_WAIT, CLOSE_WAIT, CLOSE_POLL, MTIME_WAIT, PULL_WAIT, PULL_POLL, PULL_GRACE,
+#                PULL_HOLD, PULL_HOLD_LATE (seconds), BASE_GIB (the room a download of the base image needs), WINDOWS
+#                (STATEDIR/windows: the closed journals, and each window's folder ID.d), BUILDERS (the families whose
+#                builder is wired)
 #   RECOVER's:   RECOVER_WAIT (its one bound, 75 min), RECOVER_POLL (seconds between its reads), LSOF (it reads every
 #                open file of ci's processes; runner-lock-free sets the same)
 #   the rollback window's: ROLLBACK_BOUND (2 h: a rollback that cannot start, or whose target validates UNKNOWN, is
@@ -280,6 +281,7 @@ PULL_WAIT=3600      # seconds a download of the base image may run (CI is on): 6
 PULL_POLL=1         # seconds between two reads of that wait
 PULL_GRACE=10       # seconds a download that is ended has after TERM; then KILL (launchd's own is 20 s)
 PULL_HOLD=3600      # seconds no pass tries a download again after a pass's download failed: 1 h
+PULL_HOLD_LATE=86400 # the same after one that was ended at PULL_WAIT: 24 h, so a pull by hand has the time
 PULL_FAILED=$STATEDIR/download-failed
 RECOVER_WAIT=4500   # seconds RECOVER waits (one bound, 75 min) for the window's tools, VMs and the runner lock
 RECOVER_POLL=10     # seconds between two of RECOVER's reads in that wait

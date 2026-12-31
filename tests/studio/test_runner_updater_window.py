@@ -641,7 +641,8 @@ class TestBaseBeforeCiStops(unittest.TestCase):
 
     PULL = ['pull', gb.BASE]
     FAST = [('PULL_WAIT=3600', 'PULL_WAIT=1'), ('PULL_POLL=1 ', 'PULL_POLL=0.1 '), ('PULL_GRACE=10 ', 'PULL_GRACE=1 ')]
-    # the short limit counts from the pull hook's scn/pull.pid on: a slow machine does not end it before it is there
+    # the updater looks at the short limit only once the pull hook's scn/pull.pid is there. On a slow machine the limit
+    # can be over by then: the pull is late all the same, and the test knows its processes
     FROM_PID = [('  if [[ $pg == <2-> ]]; then\n', '  if [[ $pg == <2-> ]]; then\n'
                  '    until [[ -e ${REAL:h:h}/scn/pull.pid ]] || ! kill -0 -- -$pg; do /bin/sleep 0.05; done\n')]
     LATE = '''/bin/sleep 600 &
@@ -780,10 +781,23 @@ exec /bin/sleep 600
 
     def test_a_pull_that_dies_with_no_exit_code_is_not_called_late(self):
         w = self.win('kill -KILL 0\n')                         # its whole group: nothing writes pull.rc
-        res, line = self.not_now(w, 'DOWNLOAD: ')
-        self.assertIn('tart pull ended and left no exit code', line)
-        self.assertNotIn('did not end within', line)
-        self.assertNotIn(self.by_hand(w), line)
+        p = w.sb.start(['/bin/zsh', '-f', w.r.script, 'rebuild', FAM], name='win')   # in a session of its own: with no
+        self.assertEqual(p.wait(timeout=120), 5, w.sb.output('win'))                 # group for the pull, only it dies
+        out = w.sb.output('win')[0]
+        self.assertIn(': not now: DOWNLOAD: ', out)
+        self.assertIn('tart pull ended and left no exit code', out)
+        self.assertNotIn('did not end within', out)
+        self.assertNotIn(self.by_hand(w), out)
+        self.nothing(w)
+
+    def test_a_window_that_finds_the_base_removes_the_record_of_a_download(self):
+        for cmd in ('rebuild', 'switch-now'):
+            with self.subTest(cmd=cmd):
+                w = self.win()
+                w.put('oci', gb.BASE)
+                w.sb.write(self.failed(w), '%d late\n' % (time.time() - 7200))
+                w.ok(cmd)
+                self.assertEqual((self.pulls(w), os.path.exists(self.failed(w))), ([], False))
 
     def test_a_list_that_fails_with_ci_on_is_a_stop_with_no_download(self):
         w = self.win()
