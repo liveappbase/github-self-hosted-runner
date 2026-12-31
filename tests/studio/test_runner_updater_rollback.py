@@ -20,7 +20,7 @@ from tests.studio.test_runner_updater_window import (FAM, KILLED, OLD, SHA0, V0,
                                                      stop_lines)
 
 NEW = 'liveapp-mac-golden-20261020'
-V2 = '2.339.0'
+V2 = '2.999.0'
 SHA2 = '2' * 64
 FAILS = [{'t': '2026-11-01 05:0%d:00' % i, 'c': False, 'x': 'Failed to start runner on runner-000%d' % i}
          for i in (1, 2, 3)]
@@ -524,7 +524,7 @@ class TestRetry(unittest.TestCase):
         self.assertIn('Next: `runner-updater retry %s`' % FAM, w.status())
 
 
-V1 = '2.338.9'                 # a runner version that is neither the release literal (V0) nor the candidate's (V2)
+V1 = '2.998.9'                 # a runner version that is neither the release literal (V0) nor the candidate's (V2)
 SHA1 = '3' * 64
 RETRY = 'runner-updater retry %s' % FAM
 

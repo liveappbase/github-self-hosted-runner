@@ -284,7 +284,7 @@ OPENSSL = '/usr/bin/openssl'
 SYSTEM_BUNDLE = '/etc/ssl/cert.pem'   # read, never written
 API = 'https://api.github.com/repos/actions/runner'
 DL = 'https://github.com/actions/runner/releases/download'
-V0, V1, V2 = '2.338.2', '2.338.9', '2.339.0'
+V0, V1, V2 = '2.338.2', '2.338.9', '2.999.0'
 DAY = 86400
 NOW = calendar.timegm((2026, 11, 3, 12, 0, 0, 0, 0, 0))
 
@@ -655,10 +655,10 @@ class TestRelease(unittest.TestCase):
 
     BAD = {   # each check: (the answer, the refusal); its control is test_a_good_latest_release
         'a tag that is not v<N.N.N>': (release(tag='v2.339'), "its tag \"v2.339\" is not v<N.N.N>"),
-        'a tag with a suffix': (release(tag='v2.339.0-beta'), 'is not v<N.N.N>'),
-        'a tag with no v': (release(tag='2.339.0'), 'is not v<N.N.N>'),
+        'a tag with a suffix': (release(tag='v2.999.0-beta'), 'is not v<N.N.N>'),
+        'a tag with no v': (release(tag='2.999.0'), 'is not v<N.N.N>'),
         'no tag': (release(tag_name=None), 'is not v<N.N.N>'),
-        'no darwin-arm64 asset': (release(assets=[]), 'has 0 assets named actions-runner-osx-arm64-2.339.0.tar.gz, want 1'),
+        'no darwin-arm64 asset': (release(assets=[]), 'has 0 assets named actions-runner-osx-arm64-2.999.0.tar.gz, want 1'),
         'two darwin-arm64 assets': (json.dumps(dict(json.loads(release()), assets=json.loads(release())['assets'] * 2)),
                                     'has 2 assets named'),
         'no digest': (release(digest=''), 'has no sha256 digest'),
@@ -1071,7 +1071,7 @@ class TestPassHook(unittest.TestCase):
         self.assertEqual(p.lines(p.pass_(json.loads(r.stdout.splitlines()[1]))), [SWITCH])
 
     def test_not_newer_than_its_current_version(self):
-        for cur in (V2, '2.340.0'):
+        for cur in (V2, '2.1000.0'):
             with self.subTest(cur=cur):
                 p = PassRig(self)
                 p.latest()

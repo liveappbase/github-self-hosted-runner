@@ -27,7 +27,7 @@ IMAGE_NAME=linux-runner
 # host's first image. A runner release
 # does not change it: `02-d1.sh build VERSION`, then `pool-image.sh up VERSION` (linux-docker/README.md, "A new runner
 # release").
-RUNNER_VERSION=2.338.2
+RUNNER_VERSION=2.339.1
 
 # Where the scale sets register: an organization (https://github.com/ORG) or a repository (https://github.com/ORG/REPO).
 ORG_URL=https://github.com/your-org

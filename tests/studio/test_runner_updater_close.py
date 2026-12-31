@@ -95,7 +95,7 @@ class TestRetryOnJobsFailAccepts(unittest.TestCase):
         self.assertEqual((f['candidate']['version'], f['back_until'], f['stops']), (V2, None, []))
 
     def test_control_a_jobs_fail_of_another_version_accepts_nothing(self):
-        held = [stop(FAM, 'JOBS FAIL ON THE NEW IMAGE', version='2.338.9', detail={'text': 'x'})]
+        held = [stop(FAM, 'JOBS FAIL ON THE NEW IMAGE', version='2.998.9', detail={'text': 'x'})]
         w = Win(self, cfg=config((('mac-a', NEW),)), extra_rewrites=[CLOCK],
                 s=state(on=True, families={FAM: switched(stops=held)}, images={OLD: V0, NEW: V2}))
         res = retry(w, int(time.time()))
@@ -312,9 +312,9 @@ RETIRED_LOG = ('2026-11-01 05:00:10 ERRO mac-a: Failed to start runner, will ret
                'runner log:\n'
                '  │ √ Connected to GitHub\n'
                '  │ \n'
-               "  │ Current runner version: '2.339.0'\n"
+               "  │ Current runner version: '2.999.0'\n"
                '  │ 2026-11-01 05:00:00Z: Listening for Jobs\n'
-               '  │ Runner version v2.339.0 is deprecated and cannot receive messages.\n'
+               '  │ Runner version v2.999.0 is deprecated and cannot receive messages.\n'
                '  │ Exiting runner...\n'
                '2026-11-01 05:02:30 INFO mac-a: Scaling up runner currentCount=0 desiredCount=1\n'
                '2026-11-01 05:02:31 INFO mac-a: Scaling up runner currentCount=0 desiredCount=1\n')
@@ -322,7 +322,7 @@ SHIM_LOG = ('2026-11-01 05:00:10 ERRO mac-a: Failed to start runner, will retry 
             'liveapp-ci-shim: REFUSE free disk below the floor: 93 GiB < 100 GiB"\n'
             '2026-11-01 05:02:30 INFO mac-a: Scaling up runner currentCount=0 desiredCount=1\n'
             '2026-11-01 05:02:31 INFO mac-a: Scaling up runner currentCount=0 desiredCount=1\n')
-V3 = '2.340.0'
+V3 = '2.1000.0'
 
 
 class TestPinnedRunnerRetired(unittest.TestCase):

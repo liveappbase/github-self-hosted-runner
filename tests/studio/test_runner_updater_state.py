@@ -17,7 +17,7 @@ from tests.studio.test_runner_updater import (HOST_RUNLOG, IMG, IMG2, INSTALLED,
                                               read_text, the_jq)
 
 SYSTEM = '/usr/bin:/bin:/usr/sbin:/sbin'
-V0, V1, V2 = '2.338.2', '2.338.9', '2.339.0'
+V0, V1, V2 = '2.338.2', '2.338.9', '2.999.0'
 SHA1, SHA2 = '1' * 64, '2' * 64
 T0 = calendar.timegm((2026, 11, 1, 8, 0, 0, 0, 0, 0))
 IMG0 = 'liveapp-mac-golden-20260915'

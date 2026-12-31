@@ -34,7 +34,7 @@ from tests.studio import test_golden_build as gb
 FAM = 'mac-golden'
 OLD = IMG                      # liveapp-mac-golden-20261001: the image the family runs
 V0, SHA0 = gb.LIT_V, gb.LIT_SHA  # the release literal: the old image's version
-V2, SHA2 = '2.339.0', '2' * 64
+V2, SHA2 = '2.999.0', '2' * 64   # newer than every release literal, so a new literal changes no cell
 GIB = 1048576                  # KiB
 KILLED = -signal.SIGKILL
 VALID = os.path.join(FIX, '..', 'validate')
@@ -1681,7 +1681,7 @@ class TestPinRuleNoSha(unittest.TestCase):
     not the pre-window pin's, not the release literal's): the pin is removed, never written with another version's
     sha."""
 
-    V1 = '2.338.9'
+    V1 = '2.998.9'
 
     def test_a_version_known_with_no_sha_removes_the_pin(self):
         self.assertNotIn(self.V1, (V0, V2))

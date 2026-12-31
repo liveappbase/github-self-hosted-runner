@@ -384,7 +384,7 @@ class TestConnectOnlyCount(unittest.TestCase):
         self.assertEqual((family(w)['rejected'], jvalue(journals(w)[-1], 'reject')), ([V2], V2))
 
     def test_control_the_count_of_another_version_does_not(self):
-        w = rb_win(self, families={FAM: switched(connect_only={'2.338.9': {'n': 1, 'at': int(time.time())}})})
+        w = rb_win(self, families={FAM: switched(connect_only={'2.998.9': {'n': 1, 'at': int(time.time())}})})
         self.assertEqual(rollback(w, reason=CONNECT).returncode, 0)
         self.assertEqual(family(w)['rejected'], [])
 

@@ -20,11 +20,11 @@ import stat
 import subprocess
 import unittest
 
-from tests.hetzner.support import REPO, Sandbox, needs_container, sha256_file, tarball
+from tests.hetzner.support import HOST_RUNNER, REPO, Sandbox, needs_container, sha256_file, tarball
 
 README = os.path.join(REPO, 'linux-docker', 'README.md')
 EXAMPLE = os.path.join(REPO, 'linux-docker', 'host.conf.example')
-V = '2.338.2'          # what step 1 printed: host.conf.example's RUNNER_VERSION
+V = HOST_RUNNER        # what step 1 printed: host.conf's RUNNER_VERSION
 BUILD = '2.339.0'
 LEFT = object()        # run_line's version: the placeholder left in the line as it is
 
