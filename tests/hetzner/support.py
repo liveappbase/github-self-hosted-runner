@@ -445,6 +445,8 @@ if urls and urls[0].startswith('http://127.0.0.1:') and '/manifests/' in urls[0]
     c = json.load(open(SB + '/curl.json'))      # the registry: 0 = it serves that digest, 22 = it does not
     if c.get('registry_rc', 0):
         sys.exit(c['registry_rc'])
+    if urls[0].rsplit('/', 1)[1] in c.get('silent', []):   # no answer for that digest alone
+        sys.exit(28)
     sys.exit(0 if urls[0].rsplit('/', 1)[1] in c.get('served', []) else 22)
 if urls and urls[0].startswith('http://127.0.0.1:') and urls[0].endswith('/healthz'):
     with open(SB + '/logs/events.log', 'a') as f:
@@ -1058,6 +1060,11 @@ def act(a):
         while int(time.time()) <= t:
             time.sleep(0.02)
         event('tick %d' % int(time.time()))
+    elif a.startswith('clock-install:'):   # the fake clock is N seconds past config.toml's mtime (0: its own second)
+        c = load('clock.json')
+        c['now'] = int(os.stat(os.path.join(os.path.dirname(LOG), 'config.toml')).st_mtime) + int(a.split(':', 1)[1])
+        save('clock.json', c)
+        event('clock %d' % c['now'])
     elif a == 'kill':                      # SIGKILL pool-image.sh's own process group, and nothing else
         g = os.getpgid(0)
         with open('/proc/%d/cmdline' % g, 'rb') as f:
@@ -1711,7 +1718,21 @@ class Pool(Sandbox):
                               capture_output=True, text=True, timeout=timeout)
 
     def s03(self, *args):
-        return self.run(['bash', os.path.join(self.build, 'setup', '03-runscaler.sh')] + list(args))
+        """03-runscaler.sh ARGS. real waits for a clock past its install (03's THE START'S SECOND), so time must pass in
+        it. With the fake clock: its lead over the real one is restored (a slow host's cell may have used it up). With a
+        `sleep` of the cell's own and the real clock (tokenlib's returns at once): the real sleep, for this call."""
+        sleep, aside = self.path('stubs', 'sleep'), False
+        if args[:1] == ('real',):
+            if os.path.exists(self.path('clock.json')):
+                self.clock(max(self.clock(), int(time.time()) + 10))
+            elif os.path.exists(sleep):
+                os.rename(sleep, sleep + '.aside')
+                aside = True
+        try:
+            return self.run(['bash', os.path.join(self.build, 'setup', '03-runscaler.sh')] + list(args))
+        finally:
+            if aside:
+                os.rename(sleep + '.aside', sleep)
 
     def pool(self, *args):
         return self.run(['bash', os.path.join(self.build, 'setup', 'pool-image.sh')] + list(args))
@@ -1837,7 +1858,8 @@ class Pool(Sandbox):
         serve (runner-start from now on: hzlib.shown), busy (/healthz turns busy), edit-config (a hand edit: a
         comment), hand-file (a person installs another file: the main set's max-runners 3 -> 2), put-prev (a person
         puts config.toml.prev back as config.toml), edit-staged, edit-rollback (back's STAGED), edit-prev
-        (config.toml.prev: a comment line), edit-prev-value (a value of it: the main set's max-runners 3 -> 2), edit-prev-image (another image in its runner-image lines), tick (wait for the next second of the REAL clock), probe-lock (is the updater lock
+        (config.toml.prev: a comment line), edit-prev-value (a value of it: the main set's max-runners 3 -> 2), edit-prev-image (another image in its runner-image lines), tick (wait for the next second of the REAL clock),
+        clock-install:N (the fake clock is set to N seconds past config.toml's mtime), probe-lock (is the updater lock
         held?), kill (SIGKILL of the unattended run's process group: its holder and pool-image.sh), kill-updater
         (SIGKILL of the runner-updater run the hooked command is a child of: a kill at a boundary of the apply step),
         count-shows (as

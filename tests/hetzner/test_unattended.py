@@ -349,6 +349,23 @@ class Switch(unittest.TestCase):
                 g.stopped_with(r, 'check failed', ref(OLD))
                 self.assertEqual(g.validates(), [])
 
+    def test_a_new_image_the_registry_does_not_serve_stops(self):
+        """runscaler pulls the new image only at its start, and a failed pull ends it: the window asks the registry before
+        the render. The control: both images served, it switches."""
+        for why, answer, says in (('it does not serve it', dict(served=[OLD]), 'does not serve '),
+                                  ('it does not answer', dict(silent=[NEW]), 'does not answer'), ('control', {}, None)):
+            with self.subTest(why):
+                g = Rig(self)
+                g.p.curl.update(answer)
+                r = g.up()
+                if says is None:
+                    self.assertEqual(r.returncode, 0, r.stdout[-3000:] + r.stderr)
+                    self.assertEqual(g.p.images(), [ref(NEW)] * 2)
+                    continue
+                lines = g.stopped_with(r, 'check failed', ref(NEW), says)
+                self.assertNotIn('rename-start', keys(lines))
+                self.assertEqual(g.validates(), [])
+
     def test_disk_below_runscaler_s_min_free_stops(self):
         for avail, ok in ((99, False), (100, True)):
             with self.subTest(avail_k=avail):

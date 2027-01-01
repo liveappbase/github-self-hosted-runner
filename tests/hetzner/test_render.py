@@ -28,6 +28,9 @@ D5; the changed-lines list, items 30-33 and 41).
   log-file key on the v0.9.5 runner is gone); else it REFUSES, naming `03-runscaler.sh real`.
 - THE REMOVED KEYS (H3 A7): runscaler v0.22.0 refuses `backend`, `docker.shared-volume-ttl` and
   `tart.cache-space-budget`, and reads no RUNSCALER_TOKEN: no render of 03 (real, render, stage) writes any of them.
+- THE START'S SECOND (TheStartsSecond): real ends only in a later second than config.toml's new mtime, so a start right
+  after it is one the updater counts (core.jq's runs_candidate: the start second is LATER than the install's). The stage
+  does not wait. A clock set back ends the wait.
 - THE README'S CHECKS OF THE POOL (ReadmeChecks): Install step 9's and the hand-copy move's lines, run as written, on a
   pool of two sets and on one of four.
 The text cells run anywhere; the others run the real scripts (pin lines rewritten) in a container (support.Pool).
@@ -338,6 +341,68 @@ class DefaultImage(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn('config.toml does not name ONE runner image', r.stdout)
         self.assertEqual(p.snapshot(), before)
+
+
+@needs_container
+class TheStartsSecond(unittest.TestCase):
+    """THE START'S SECOND (03's header). Every cell sets the fake clock by config.toml's own mtime, at its rename."""
+
+    def after(self, p, at, *args):
+        """`03 ARGS` with the fake clock AT seconds past config.toml's new mtime at its rename: (the run, that mtime,
+        its sleeps)."""
+        os.utime(p.rpath('config.toml'), (1, 1))
+        p.set_unit(active=False)
+        p.fake_clock()
+        p.hooks(('mv-done:config.toml', 'clock-install:%d' % at))
+        n = len(p.events())
+        r = p.s03(*args)
+        ev = p.events()[n:]
+        self.assertTrue([e for e in ev if e.startswith('hook mv-done:config.toml')], r.stdout[-3000:] + r.stderr)
+        m = int(os.stat(p.rpath('config.toml')).st_mtime)
+        self.assertGreater(m, 1, 'config.toml was written anew')
+        return r, m, [e for e in ev if e.startswith('sleep ')]
+
+    def test_a_start_right_after_real_is_in_a_later_second_than_the_install(self):
+        """The clock still in the install's second when config.toml is renamed: the start a person makes right after
+        `real` is later than the mtime, for a render with other bytes and for one with the same bytes. The control: the
+        clock already past that second, no wait."""
+        for what, at, numbers, waits in (('other bytes', 0, dict(CONCURRENT=3, MAX=2), True), ('equal bytes', 0, {}, True),
+                                         ('the clock is past it', 1, {}, False)):
+            with self.subTest(what):
+                p = Pool(self)
+                p.production(V2)
+                old = p.config()
+                p.pool_env(**numbers)
+                r, m, sleeps = self.after(p, at, 'real')
+                self.assertEqual(r.returncode, 0, r.stdout[-3000:] + r.stderr)
+                self.assertEqual(p.config() == old, not numbers)
+                p.act('start')
+                self.assertGreater(p.unit_now()['start'], m)
+                self.assertEqual(bool(sleeps), waits, sleeps)
+
+    def test_stage_does_not_wait(self):
+        """pool-image.sh, which runs the stage, waits itself before its restart."""
+        p = Pool(self)
+        p.production(V2)
+        p.write(p.rpath('config.toml'), '# an older comment line\n' + p.config(), 0o600)
+        r, m, sleeps = self.after(p, 0, 'stage', assignment(S03, 'PINNED')[0], 'content')
+        self.assertEqual(r.returncode, 0, r.stdout[-3000:] + r.stderr)
+        self.assertIn('03 DONE (stage)', r.stdout)
+        self.assertEqual((sleeps, p.clock()), ([], m))
+
+    def test_a_clock_set_back_ends_the_wait(self):
+        """The clock an hour before config.toml's mtime: the wait ends after 10 s. `real` FAILS and says what to do, with
+        no DONE. From `pool-image.sh up` (--image-only) it is a WARN and DONE: up waits itself before its restart, and
+        reads a failed 03 as "config.toml was not changed"."""
+        for args, rc, says in ((('real',), 1, 'FAIL'), (('real', X, '--image-only'), 0, 'WARN')):
+            with self.subTest(args):
+                p = Pool(self)
+                p.production(V2)
+                r, m, sleeps = self.after(p, -3600, *args)
+                self.assertEqual(r.returncode, rc, r.stdout[-3000:] + r.stderr)
+                self.assertIn('%s config.toml is installed, but the clock was set back' % says, r.stdout)
+                self.assertEqual('03 DONE (real)' in r.stdout, rc == 0)
+                self.assertEqual(sleeps, ['sleep 0.2'] * 50)
 
 
 class Rig:

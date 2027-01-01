@@ -6,7 +6,8 @@ and config.toml installed, runscaler's unit enabled and started after that insta
 THE TAPS (each a substitute in front of the one the pool cells already have, set by tap.json; none is a hook of the
 program under test):
 - `sleep` returns at once (until Pool.fake_clock puts the fake clock's sleep there): healthz_pair's 3 s pause and every
-  RUNNER_TOKEN_* pause cost no time;
+  RUNNER_TOKEN_* pause cost no time. A `03-runscaler.sh real` of the cell gets the real one (Pool.s03): it waits for a
+  later second;
 - every systemctl call is the event `systemctl ARGS` (events.log, in order with the `healthz read` events);
 - `systemctl --user show runscaler -p Environment` answers systemd.json's `environment` (default `TZ=UTC`, the unit's
   own line);
