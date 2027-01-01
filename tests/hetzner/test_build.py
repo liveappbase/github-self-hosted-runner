@@ -28,10 +28,10 @@ import time
 import unittest
 
 from tests.hetzner.support import (REPO, Pool, Sandbox, digest, needs_container, pki, run_pool, sha256_file, tarball,
-                                   ARCH, IMAGE_NAME, REGISTRY_PORT)
+                                   ARCH, HOST_RUNNER, IMAGE_NAME, REGISTRY_PORT)
 
 VERSION = '2.339.0'
-OLD = '2.338.2'           # host.conf.example's RUNNER_VERSION
+OLD = HOST_RUNNER         # host.conf's RUNNER_VERSION
 DIGEST = 'sha256:' + 'd' * 64
 RECORD_RE = re.compile(r'format 1\nversion ([0-9]+\.[0-9]+\.[0-9]+)\ndigest (sha256:[0-9a-f]{64})\n'
                        r'recipe ([0-9a-f]{64})\n')
@@ -888,8 +888,8 @@ class HostConfig(unittest.TestCase):
         p = sb.path('host.conf')
         with open(p) as f:
             text = f.read()
-        self.assertEqual(text.count('\nRUNNER_VERSION=2.338.2\n'), 1)
-        sb.write(p, text.replace('\nRUNNER_VERSION=2.338.2\n', '\n' + line), 0o644)
+        self.assertEqual(text.count('\nRUNNER_VERSION=%s\n' % OLD), 1)
+        sb.write(p, text.replace('\nRUNNER_VERSION=%s\n' % OLD, '\n' + line), 0o644)
 
     def test_a_host_config_without_RUNNER_VERSION_refuses_in_both_modes(self):
         for args in (('build', VERSION), ()):

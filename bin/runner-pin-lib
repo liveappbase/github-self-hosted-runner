@@ -1,0 +1,27 @@
+#!/bin/zsh -f
+# runner-pin-lib — the ONE reader of a host pin, the runner version and sha256 that the updater writes for an image
+# family. zsh, SOURCED, never run: a builder sources it (bin/golden-build). It holds no path and writes nothing. It is a
+# recipe file of each family whose builder sources it (bin/runner-updater-release, RL_RECIPE). The caller sets LC_ALL=C.
+#
+#   runner_pin FILE  0 and reply=(VERSION SHA256) for a good pin; 1 when there is none; 2 and REPLY = why for a bad one,
+#                    which stops a build and never means "no pin". A good pin is a regular file, not a symlink, of
+#                    exactly one line `VERSION SHA256`. A folder on FILE's path that exists but cannot be searched is a
+#                    bad pin too: behind it a pin would look absent (the rule of bin/runner-updater-lib's ru_reach).
+#                    A FILE that is not an absolute path is 2 too.
+
+runner_pin() {
+  local f=$1 c d=$1 bad="host pin $1 is not one line 'VERSION SHA256'"
+  [[ $f == /* ]] || { REPLY="host pin $f is not an absolute path"; return 2 }
+  while [[ $d != / ]]; do
+    d=${d:h}
+    [[ ! -e $d && ! -L $d ]] || [[ -d $d && -x $d ]] || { REPLY="$bad ($d cannot be searched)"; return 2 }
+  done
+  [[ -e $f || -L $f ]] || return 1
+  REPLY=$bad
+  [[ -f $f && ! -L $f && -r $f ]] || return 2
+  c=$(/bin/cat -- $f && print -rn -- .) || return 2
+  c=${${c%.}%$'\n'}   # the whole file, less one final newline
+  [[ $c =~ '^([0-9]+\.[0-9]+\.[0-9]+) ([0-9a-f]{64})$' && $c == "$match[1] $match[2]" ]] \
+    || return 2   # the compare catches what the regex cannot see (a NUL)
+  reply=($match[1] $match[2])
+}

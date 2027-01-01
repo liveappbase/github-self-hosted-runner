@@ -30,8 +30,8 @@ from tests.studio import test_runner_updater_release as rel
 CLOCK = ('now=$(/bin/date -u +%s)', 'now=${RU_TEST_NOW:-$(/bin/date -u +%s)}')
 MIN, HOUR, DAY = 60, 3600, 86400
 # mac-golden's recipe files (bin/runner-updater-release, RL_RECIPE)
-RL_FILES = ('bin/golden-build bin/golden-emudhra bin/node-diff-compare bin/real-run bin/tls-excluded-lib '
-            'setup/emudhra.node-diff setup/tls-excluded-spki')
+RL_FILES = ('bin/golden-build bin/golden-emudhra bin/node-diff-compare bin/real-run bin/runner-pin-lib '
+            'bin/tls-excluded-lib setup/emudhra.node-diff setup/tls-excluded-spki')
 
 
 def failures(hour=5, connect=False):
@@ -384,7 +384,7 @@ class TestConnectOnlyCount(unittest.TestCase):
         self.assertEqual((family(w)['rejected'], jvalue(journals(w)[-1], 'reject')), ([V2], V2))
 
     def test_control_the_count_of_another_version_does_not(self):
-        w = rb_win(self, families={FAM: switched(connect_only={'2.338.9': {'n': 1, 'at': int(time.time())}})})
+        w = rb_win(self, families={FAM: switched(connect_only={'2.998.9': {'n': 1, 'at': int(time.time())}})})
         self.assertEqual(rollback(w, reason=CONNECT).returncode, 0)
         self.assertEqual(family(w)['rejected'], [])
 

@@ -26,7 +26,7 @@ import time
 import unittest
 from unittest import mock
 
-from tests.studio.support import bad_name, group_gone
+from tests.studio.support import REPO, bad_name, group_gone
 from tests.studio.test_runner_updater import BACKGROUND, FIX, HEALTHZ, IMG, IMG2, P, Rig, config, proc_line, read_text
 from tests.studio.test_runner_updater_state import Paths, fam, lib_run, lines_of, state, stop
 from tests.studio import test_golden_build as gb
@@ -34,7 +34,7 @@ from tests.studio import test_golden_build as gb
 FAM = 'mac-golden'
 OLD = IMG                      # liveapp-mac-golden-20261001: the image the family runs
 V0, SHA0 = gb.LIT_V, gb.LIT_SHA  # the release literal: the old image's version
-V2, SHA2 = '2.339.0', '2' * 64
+V2, SHA2 = '2.999.0', '2' * 64   # newer than every release literal, so a new literal changes no cell
 GIB = 1048576                  # KiB
 KILLED = -signal.SIGKILL
 VALID = os.path.join(FIX, '..', 'validate')
@@ -247,6 +247,7 @@ class Win:
             ('vol=/Users/ci/.tart; [[ -d $vol ]] || vol=/Users/ci', 'vol=%s' % sb.home),
             ('FLOOR_GIB=200', 'FLOOR_GIB=0'),
         ], allow=['Run as ci on the host: /Users/ci/bin/golden-build'])
+        sb.copy_script(gb.LIB, [])
         sb.stub('date', CLOCK % {'d': '20300101'})
         sb.stub('sw_vers', 'print -r -- %s.0' % gb.MAJOR)
         sb.write(os.path.join(self.scn, 'guest-runner-version'), V0 + '\n')
@@ -344,6 +345,13 @@ def hold_runner_lock(w):
     w.sb.hold_lock(w.r.lock, name='runner-lock-holder')
 
 
+def archived(w, name, family, *lines):
+    """a closed journal in WINDOWS (an earlier window's), FAMILY's, with LINES"""
+    w.sb.write(os.path.join(w.r.statedir, 'windows', name),
+               ''.join(l + '\n' for l in ['window ' + name, 'family ' + family, 'kind switch'] + list(lines)
+                       + ['closed 1']))
+
+
 def healthz(*names):
     """one /healthz read: every set NAMES ready and idle"""
     h = json.loads(json.dumps(HEALTHZ))
@@ -360,6 +368,11 @@ HAPPY_KEYS = ['window', 'family', 'kind', 'command', 'version', 'runner-sha', 'd
               'disable-start', 'disable-done', 'stopped', 'pin-write', 'build-start', 'build-done', 'gate-start',
               'gate-clone', 'gate', 'enable-check', 'validate', 'edited-sha', 'validate', 'installed', 'enable-start',
               'enable-done', 'running', 'pin-rule', 'state-write', 'closed']
+
+
+NO_SHA = ("runner-updater: REFUSE no sha256 of runner %s is known (not the host pin's, not the release literal's, not one "
+          "a closed window of " + FAM + " recorded)")
+WAY_ON = ': no window; the way on: docs/operations.md, "When rebuild refuses"\n'
 
 
 class TestRebuild(unittest.TestCase):
@@ -432,7 +445,52 @@ class TestRebuild(unittest.TestCase):
         self.assertEqual(res.returncode, 1, res.stdout)
         self.assertIn('runner-updater: REFUSE the runner version of %s, the image %s runs, is not known' % (OLD, FAM),
                       res.stdout)
+        self.assertTrue(res.stdout.endswith(WAY_ON), res.stdout)
         self.assertEqual(w.calls('runner-disable'), [])
+
+    def test_an_image_of_an_older_literal_with_no_pin_is_refused_and_the_line_names_the_way_on(self):
+        # a hand-built image of the last release, whose literal named another runner: its log has the version, nothing
+        # has the sha256. The control: test_rebuild_adopts_the_version_golden_build_logged_for_a_hand_built_image
+        old = '2.998.9'
+        self.assertNotIn(old, (V0, V2))
+        w = Win(self, s=state(on=True))
+        w.sb.write(os.path.join(w.r.logdir, 'golden-20261001.log'),
+                   'golden-build: 09:00:00 start: %s from BASE, runner %s (release literal)\n'
+                   'golden-build: 09:30:00 DONE: %s\n' % (OLD, old, OLD))
+        res = w.run()
+        self.assertEqual(res.returncode, 1, res.stdout)
+        self.assertEqual((res.stdout, res.stderr), (NO_SHA % old + WAY_ON, ''))
+        self.assertEqual(w.calls('runner-disable'), [])
+        self.assertIn('\n### When rebuild refuses\n', read_text(os.path.join(REPO, 'docs', 'operations.md')))
+
+    def test_the_sha_of_an_older_version_comes_from_the_familys_closed_window(self):
+        old, osha = '2.998.9', '3' * 64
+        for cmd in ('rebuild', 'switch-now'):
+            with self.subTest(cmd=cmd):
+                w = Win(self, real_build=True, s=state(on=True, images={OLD: old}))
+                w.put('guest-runner-version', old)
+                archived(w, '20261020100000-11', FAM, 'version ' + old, 'pin-write %s %s' % (old, osha))
+                # a newer journal, of another family, names the version with another sha: never that one
+                archived(w, '20261021100000-12', 'linux-tart', 'pin-write %s %s' % (old, '4' * 64))
+                res = w.ok(cmd)
+                self.assertEqual(res.stderr, '')
+                self.assertIn('switched to liveapp-mac-golden-%s (runner %s)' % (today(), old), res.stdout)
+                new = lines_of(os.path.join(w.r.statedir, 'windows', w.windows()[-1]))
+                self.assertIn('runner-sha ' + osha, new)
+                fetch = [c[4] for c in w.calls('tart') if c[:1] == ['exec'] and len(c) > 4 and 'curl' in c[4]]
+                self.assertEqual(len(fetch), 1, w.calls('tart'))
+                self.assertIn("echo '%s  /tmp/runner.tgz'" % osha, fetch[0])
+
+    def test_a_closed_window_that_does_not_give_the_sha_is_a_refuse(self):
+        old = '2.998.9'
+        for label, family, v in (('another version', FAM, '2.998.1'), ('another family', 'linux-tart', old)):
+            for cmd in ('rebuild', 'switch-now'):
+                with self.subTest(label, cmd=cmd):
+                    w = Win(self, s=state(on=True, images={OLD: old}))
+                    archived(w, '20261020100000-11', family, 'version ' + v, 'pin-write %s %s' % (v, '3' * 64))
+                    res = w.run(cmd)
+                    self.assertEqual((res.returncode, res.stdout, res.stderr), (1, NO_SHA % old + WAY_ON, ''))
+                    self.assertEqual(w.calls('runner-disable'), [])
 
     def test_no_builder_wired_for_a_studio_linux_family(self):
         w = Win(self, families='mac-golden tart mac-b\nlinux-tart tart mac-a\n')
@@ -1681,7 +1739,7 @@ class TestPinRuleNoSha(unittest.TestCase):
     not the pre-window pin's, not the release literal's): the pin is removed, never written with another version's
     sha."""
 
-    V1 = '2.338.9'
+    V1 = '2.998.9'
 
     def test_a_version_known_with_no_sha_removes_the_pin(self):
         self.assertNotIn(self.V1, (V0, V2))

@@ -12,7 +12,8 @@ A cell makes a Sandbox: a temporary folder, removed by the cell's cleanup. In it
   the REAL ones with ONLY their pin lines rewritten (PIN_REWRITES; bin/runner-updater's own PATH line among them, so
   the substitutes come first):
   each rewrite must match exactly once, and the copy may then hold no host path (LEFT_OUT) at all;
-- host.conf is the host config (root's file, 0644): host.conf.example's values, RUN_USER=root (the cells run as root);
+- host.conf is the host config (root's file, 0644): host.conf.example's values, RUN_USER=root (the cells run as root)
+  and RUNNER_VERSION=HOST_RUNNER, so a newer version in the example changes no cell;
 - stubs/ holds the substitutes, each logging its calls to logs/: docker (driven by docker.json; it keeps D1 in
   docker-state.json: each build gets its own image ID, a tag names one image, a push gives that image a digest, and
   the `runners` network and the registry container exist, or not, until a create, run or start makes them),
@@ -51,6 +52,7 @@ GPG = '/usr/bin/gpg'                 # H4: the key cells (test_gh_image.py) run 
 RS_USER = 'ci-rs'                    # host.conf.example's RS_USER
 REGISTRY_PORT = '27500'              # host.conf.example's REGISTRY_PORT
 IMAGE_NAME = 'linux-runner'          # host.conf.example's IMAGE_NAME
+HOST_RUNNER = '2.338.2'              # the RUNNER_VERSION of a cell's host.conf: older than the versions the cells build
 PROFILE = 'seccomp-userns-min-v29.9.0.json'
 ARCH = {'x86_64': 'x64', 'aarch64': 'arm64'}.get(os.uname().machine, '?')
 FLOOR = 100
@@ -569,6 +571,9 @@ class Sandbox:
             conf = f.read()
         if conf.count('\nRUN_USER=ci-run\n') != 1:
             raise AssertionError('host.conf.example: no single RUN_USER=ci-run line')
+        conf, n = re.subn(r'(?m)^RUNNER_VERSION=\S+$', 'RUNNER_VERSION=' + HOST_RUNNER, conf)
+        if n != 1:
+            raise AssertionError('host.conf.example: no single RUNNER_VERSION line')
         self.write(self.path('host.conf'), conf.replace('\nRUN_USER=ci-run\n', '\nRUN_USER=root\n'), 0o644)
         os.makedirs('/home/' + RS_USER, exist_ok=True)   # step 8 must reach RS_USER's home (in the container only)
         sb = repr(self.root)

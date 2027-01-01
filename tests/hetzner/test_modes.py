@@ -27,10 +27,10 @@ import subprocess
 import time
 import unittest
 
-from tests.hetzner.support import HANG, REPO, SYSTEM_PATH, Sandbox, iso, needs_container, tarball
+from tests.hetzner.support import HANG, HOST_RUNNER, REPO, SYSTEM_PATH, Sandbox, iso, needs_container, tarball
 
 V = '2.339.0'
-OLD = '2.338.2'                                   # host.conf.example's RUNNER_VERSION: the full run's
+OLD = HOST_RUNNER                                 # host.conf's RUNNER_VERSION: the full run's
 D = '.local/state/runner-updater'                 # STATEDIR, in a home
 CHAIN = ('.local', '.local/state', D)             # each folder from the home to STATEDIR
 MARK = '/var/lib/liveapp-ci'                      # 01-users.sh's MARK

@@ -1,18 +1,21 @@
 #!/bin/zsh -f
 # golden-build [--date YYYYMMDD] — build the golden runner image liveapp-mac-golden-<yyyymmdd> from the pinned
 # Cirrus base. golden-build --print-runner — print the runner version a build would use and where it comes from.
+# golden-build describe YYYYMMDD — print what a build of that date makes, and from what.
 # Design: docs/operations.md ("Rebuilding the image"). Run as ci on the host: /Users/ci/bin/golden-build
 # The date is --date (a real date), else today's, read from the clock ONCE. The runner version and its sha256 come
 # from the host pin $PINDIR/mac-golden when that exists (the updater writes it; a person normally never does), else
-# from the release literals RUNNER_VERSION and RUNNER_SHA. A pin is a regular file, not a symlink, of exactly one
-# line `VERSION SHA256`: any other pin STOPS the build and --print-runner, and never falls back to the literals; so
-# does a folder on the pin's path (PINDIR, STATEDIR, their parents up to /) that exists but cannot be searched (a pin
-# behind it would look absent; the rule of bin/runner-updater-lib's ru_reach). The download URL comes from the
-# version through one template (runner_url), for the literal and a pin alike. All three
-# are resolved once, before the agent check; the step under the lock gets them as arguments and reads neither the
-# pin nor the clock, so a build across midnight still uses one date for every name and both logs.
+# from the release literals RUNNER_VERSION and RUNNER_SHA. The pin is read by bin/runner-pin-lib of the same tree (its
+# header has the rules): a bad pin STOPS the build and --print-runner, and never falls back to the literals; so does a
+# tree without that file. The download URL comes from the version through one template (runner_url), for the literal
+# and a pin alike. All three are resolved once, before the agent check; the step under the lock gets them as arguments
+# and reads neither the pin nor the clock, so a build across midnight still uses one date for every name and both
+# logs.
 # --print-runner prints `host pin V (release literal L)` or `release literal L (no host pin)`. It takes no lock,
 # calls no tart and runs while the agent is enabled.
+# describe prints four lines: `image NAME`, `work-vm NAME`, `base REF` and `literal VERSION SHA256` (the release's, not a
+# pin's). It reads neither the pin nor the clock, takes no lock, calls no tart, changes nothing and runs while the agent
+# is enabled.
 # A build holds the runner lock for its whole run (so runscaler cannot start), refuses while the agent is enabled
 # (before the lock and again under it), and boots the build VM only through real-run (the wall's flags). The configured
 # image name never exists half-built: the work happens in gold-<date>, which is cloned to the final name only after a
@@ -31,8 +34,8 @@ REAL=/Users/ci/Applications/tart.app/Contents/MacOS/tart
 REALRUN=/Users/ci/bin/real-run
 BASE=ghcr.io/cirruslabs/macos-golden-gate-base@sha256:5302a9ea6cd68c059d00fa253fe75c8ebdf4e0dc8c45d4e136ecc6e7a4c02b70
 BASE_MACOS_MAJOR=27   # the macOS major of BASE (a new BASE moves both lines, in one release)
-RUNNER_SHA=25a065af409ffa317ab4d5a3b614dd15fc9c40f2172bc1b35a1b1258e919a388
-RUNNER_VERSION=2.338.2   # with RUNNER_SHA, the release literal; a host pin wins over both (see above)
+RUNNER_SHA=7858ee3f0b31047857e4d2a5ab1858ac57dc585152033cc3c806434376826962
+RUNNER_VERSION=2.339.1   # with RUNNER_SHA, the release literal; a host pin wins over both (see above)
 LOCK=/tmp/runner.lock
 FLAG=/Users/ci/.config/runner/enabled
 LOGDIR=/Users/ci/Library/Logs/mac-runner
@@ -49,34 +52,29 @@ isdate() { # a real date: YYYYMMDD that date reads back as the same date (as gol
 }
 isversion() { [[ $1 =~ '^[0-9]+\.[0-9]+\.[0-9]+$' && $1 == "$MATCH" ]] }
 issha() { [[ $1 =~ '^[0-9a-f]{64}$' && $1 == "$MATCH" ]] }
-pin() { # -> 0 and reply=(VERSION SHA) for a good host pin; 1 when there is none; a bad pin STOPS
-  local f=$PINDIR/mac-golden c d=$PINDIR/mac-golden
-  while [[ $d != / ]]; do   # behind a folder it cannot search, a pin would look absent (the rule of ru_reach)
-    d=${d:h}
-    [[ ! -e $d && ! -L $d ]] || [[ -d $d && -x $d ]] \
-      || die "host pin $f is not one line 'VERSION SHA256' ($d cannot be searched)"
-  done
-  [[ -e $f || -L $f ]] || return 1
-  [[ -f $f && ! -L $f && -r $f ]] || die "host pin $f is not one line 'VERSION SHA256'"
-  c=$(/bin/cat -- $f && print -rn -- .) || die "host pin $f is not one line 'VERSION SHA256'"
-  c=${${c%.}%$'\n'}   # the whole file, less one final newline
-  [[ $c =~ '^([0-9]+\.[0-9]+\.[0-9]+) ([0-9a-f]{64})$' && $c == "$match[1] $match[2]" ]] \
-    || die "host pin $f is not one line 'VERSION SHA256'"   # the compare catches what the regex cannot see (a NUL)
-  reply=($match[1] $match[2])
-}
+names() { GOLD=gold-$1 OUT=liveapp-mac-golden-$1 }   # DATE -> its work VM and its image
 
 if [[ ${1-} != --locked ]]; then
-  usage='golden-build [--date YYYYMMDD] | golden-build --print-runner'
+  usage='golden-build [--date YYYYMMDD] | golden-build --print-runner | golden-build describe YYYYMMDD'
   date= print_runner=0
   if (( $# == 1 )) && [[ $1 == --print-runner ]]; then print_runner=1
   elif (( $# == 2 )) && [[ $1 == --date ]]; then
     isdate $2 || die "usage: --date takes a real date YYYYMMDD, not '$2'"
     date=$2
+  elif (( $# == 2 )) && [[ $1 == describe ]]; then
+    isdate $2 || die "usage: describe takes a real date YYYYMMDD, not '$2'"
+    names $2
+    print -rl -- "image $OUT" "work-vm $GOLD" "base $BASE" "literal $RUNNER_VERSION $RUNNER_SHA"
+    exit 0
   elif (( $# )); then die "usage: $usage"
   fi
-  if pin; then ver=$reply[1] sha=$reply[2] src=host-pin
-  else ver=$RUNNER_VERSION sha=$RUNNER_SHA src=release-literal
-  fi
+  source ${0:A:h}/runner-pin-lib 2> /dev/null && (( $+functions[runner_pin] )) || die "cannot load ${0:A:h}/runner-pin-lib"
+  runner_pin $PINDIR/mac-golden
+  case $? in
+    (0) ver=$reply[1] sha=$reply[2] src=host-pin ;;
+    (1) ver=$RUNNER_VERSION sha=$RUNNER_SHA src=release-literal ;;
+    (*) die "$REPLY" ;;
+  esac
   if (( print_runner )); then
     if [[ $src == host-pin ]]; then print -r -- "host pin $ver (release literal $RUNNER_VERSION)"
     else print -r -- "release literal $RUNNER_VERSION (no host pin)"
@@ -107,7 +105,7 @@ runner_url $ver; url=$REPLY
 # the agent may have been enabled between the first check and the lock
 [[ ! -e $FLAG ]] || die "the agent is enabled ($FLAG exists): run runner-disable first"
 
-DATE=$2 GOLD=gold-$2 OUT=liveapp-mac-golden-$2
+DATE=$2; names $2
 tart() { /usr/bin/env -i HOME=/Users/ci PATH=/usr/bin:/bin:/usr/sbin:/sbin $REAL "$@" }   # tart set --disk-size runs diskutil
 gexec() { tart exec $GOLD "$@" }   # a command inside the build VM, as its admin user
 clean() { local vm

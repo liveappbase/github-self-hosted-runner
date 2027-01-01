@@ -6,6 +6,8 @@ golden-build: the switch window's DISK check uses golden-build's floor) and LSOF
 one lsof reads every open file) and LOCKF (install, runner-lock-free: the runner lock's one lockf), LOCKFILE and WINDOW (runner-updater, install:
 the updater lock install tries, the open window record it refuses). release-check runs on a temporary git repository with only the files the constants rule reads; it
 downloads nothing there (no manifest, no 02-wall.sh). And every lock-holder message of a script names golden-gate.
+RunnerPins: each text that names a pinned runner version (README, the Linux host's example config, the download URL of
+linux-image-build) names the version of its builder's literal, so a bump that forgets one is red.
 """
 import os
 import re
@@ -113,6 +115,33 @@ class ReleaseCheckConstants(unittest.TestCase):
 
     def test_two_values_of_window_are_red(self):
         self.two_values_are_red('WINDOW')
+
+
+class RunnerPins(unittest.TestCase):
+    """The pins are RUNNER_VERSION and RUNNER_SHA of golden-build (macOS image) and linux-image-build (Linux images)."""
+
+    def one(self, rel, pattern):
+        found = re.findall(pattern, read(os.path.join(REPO, rel)), re.M)
+        self.assertEqual(len(found), 1, '%s: %r' % (rel, found))
+        return found[0]
+
+    def literal(self, tool):
+        self.assertRegex(self.one('bin/' + tool, r'^RUNNER_SHA=(\S+)'), r'^[0-9a-f]{64}$')
+        return self.one('bin/' + tool, r'^RUNNER_VERSION=([0-9]+\.[0-9]+\.[0-9]+)(?=\s)')
+
+    def test_the_readme_names_both_pinned_versions(self):
+        self.assertEqual(self.one('README.md', r'^- \*\*GitHub Actions runner (\S+)\*\* \(macOS image\) and \*\*(\S+)\*\* '
+                                               r'\(Linux VM images\)'),
+                         (self.literal('golden-build'), self.literal('linux-image-build')))
+
+    def test_the_linux_download_is_the_pinned_version(self):
+        v = self.literal('linux-image-build')
+        self.assertEqual(self.one('bin/linux-image-build', r'^RUNNER_URL=(\S+)'),
+                         'https://github.com/actions/runner/releases/download/v%s/actions-runner-linux-arm64-%s.tar.gz' % (v, v))
+
+    def test_the_linux_hosts_example_config_names_the_pinned_version(self):
+        self.assertEqual(self.one('linux-docker/host.conf.example', r'^RUNNER_VERSION=(\S+)$'),
+                         self.literal('linux-image-build'))
 
 
 class LockHolderMessages(unittest.TestCase):

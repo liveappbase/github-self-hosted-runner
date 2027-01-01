@@ -16,11 +16,11 @@ from tests.studio.test_runner_updater import config, read_text
 from tests.studio.test_runner_updater_recover import (assert_closed, assert_runs, cut, killed, n_disable, stops,
                                                       three_passes)
 from tests.studio.test_runner_updater_state import cand, fam, lines_of, state, stop
-from tests.studio.test_runner_updater_window import (FAM, KILLED, OLD, SHA0, V0, Win, hold_runner_lock, sha,
+from tests.studio.test_runner_updater_window import (FAM, KILLED, OLD, SHA0, V0, Win, archived, hold_runner_lock, sha,
                                                      stop_lines)
 
 NEW = 'liveapp-mac-golden-20261020'
-V2 = '2.339.0'
+V2 = '2.999.0'
 SHA2 = '2' * 64
 FAILS = [{'t': '2026-11-01 05:0%d:00' % i, 'c': False, 'x': 'Failed to start runner on runner-000%d' % i}
          for i in (1, 2, 3)]
@@ -524,7 +524,7 @@ class TestRetry(unittest.TestCase):
         self.assertIn('Next: `runner-updater retry %s`' % FAM, w.status())
 
 
-V1 = '2.338.9'                 # a runner version that is neither the release literal (V0) nor the candidate's (V2)
+V1 = '2.998.9'                 # a runner version that is neither the release literal (V0) nor the candidate's (V2)
 SHA1 = '3' * 64
 RETRY = 'runner-updater retry %s' % FAM
 
@@ -763,13 +763,6 @@ class TestTwoHourBound(unittest.TestCase):
                     self.assertEqual((res.returncode, n_disable(w)), (2, n))
                 else:
                     self.assertEqual((res.returncode, n_disable(w)), (0, n + 1), res.stdout)
-
-
-def archived(w, name, family, *lines):
-    """a closed journal in WINDOWS (an earlier window's), FAMILY's, with LINES"""
-    w.sb.write(os.path.join(w.r.statedir, 'windows', name),
-               ''.join(l + '\n' for l in ['window ' + name, 'family ' + family, 'kind switch'] + list(lines)
-                       + ['closed 1']))
 
 
 class TestPinAfterARollback(unittest.TestCase):
