@@ -29,6 +29,11 @@
 # touched. It does not start or restart runscaler (a running pool is fine: validate takes no lock). A config that
 # registers a NEW set is rendered only with the unit stopped (a crash restart must not register it before the
 # operator's go).
+# THE START'S SECOND: real ends only in a later second than config.toml's new mtime (it writes the file anew, also with
+# the same bytes), so a start right after it counts: the updater reads whole seconds, and a runscaler that started in
+# the install's own second is, to it, not one on this config. The stage does not wait: pool-image.sh does, before its
+# restart. A clock set back meanwhile ends the wait after 10 s: FAIL, with config.toml installed; with --image-only a
+# WARN, because pool-image.sh up waits too.
 # THE RUNSCALERS (runscaler 0.12 bump, slice H2a; the H2 plan's M-2; runscaler 0.22 bump H3, D1): the two this
 # release knows, in ONE block (below): PINNED (v0.23.0-liveapp.4: TGZ_SHA, its release tarball's sha256,
 # ~/build/dl/runner-linux-amd64.tar.gz of Install step 4; BIN_SHA, its `runner`'s) and WAY-BACK (v0.23.0-liveapp.3, the release
@@ -703,5 +708,13 @@ if [ "$MODE" = stage ]; then   # THE STAGE (the header): the binary after config
   ok "renamed $RB.new over $RB: runscaler v$VERSION"
   echo; echo "03 DONE (stage): $RB is runscaler v$VERSION and config.toml is this release's render; the unit was NOT restarted (pool-image.sh runscaler restarts it)"
   exit 0
+fi
+m=$(stat -c %Y "$R/config.toml")   # THE START'S SECOND (the header)
+past() { [ "$(date +%s)" -gt "$m" ]; }
+for ((i = 0; i < 50; i++)); do ! past || break; sleep 0.2; done
+if ! past; then
+  w="config.toml is installed, but the clock was set back: it is not past the install's time ($(date -u -d "@$m" +'%Y-%m-%d %H:%M:%S') UTC) after 10 s"
+  [ -n "$ONLY" ] || die "$w. Do not start or restart runscaler yet: check the clock (timedatectl), then run 03 real again"
+  echo "WARN $w"
 fi
 echo; echo "03 DONE ($MODE) — the unit was NOT restarted: restart it yourself, at idle"
