@@ -128,6 +128,9 @@ class TestRollback(unittest.TestCase):
         for n in (1, 2, 3):
             w.validate('api', call=n)
         self.assertEqual(rollback(w).returncode, 0)
+        self.assertEqual([l for l in w.journal() if l.startswith('validate pre')],
+                         ['validate pre %d API-ONLY' % n for n in (1, 2, 3)])
+        assert_runs(self, w, config((('mac-a', OLD),)).encode())
 
     def test_pre_validate_unknown_is_pending_then_rollback_failed_after_2_h(self):
         w = rb_win(self)
@@ -379,6 +382,18 @@ class TestRollbackKilled(unittest.TestCase):
         self.assertIn('ROLLBACK FAILED', stops(w))
         self.assertEqual(w.family()['candidate']['version'], V2)
         three_passes(self, w)
+
+    def test_killed_after_the_install_then_recovers_runner_enable_refuses(self):
+        # RECOVER knows the installed edit by the journal: its own pre-close failure puts the backup back
+        w = self.killed_rb('enable-start')
+        self.assertEqual(w.enables(), [])
+        w.put('enable-refuse.1')
+        w.r.cmd('pass', ok=False)
+        assert_closed(self, w)
+        assert_runs(self, w, w.pre)
+        old = w.r.pin(config((('mac-a', OLD),))).encode()
+        self.assertEqual([e[2] for e in w.enables()], [sha(old), sha(w.pre)])
+        self.assertIn('ROLLBACK FAILED', stops(w))
 
     def test_control_killed_after_the_install_the_lines_validate_it_rolls_back(self):
         w = self.killed_rb('enable-start')

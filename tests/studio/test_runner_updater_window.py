@@ -10,7 +10,7 @@ and fails with runner-disable's FLAG-not-put-back last line (runscaler NOT signa
 output (launchd's start), sources scn/enable-hook.N, refuses with scn/enable-refuse.N's text (empty: the stamp's), and
 records the config's mtime and sha as it is called; its --check passes. runner-start validate answers from a scenario
 (scn/validate-prehook.N runs before it reads the config, scn/validate-hook.N after). golden-build
-is a stub that makes the image in the fake tart's list (or the REAL golden-build copy with stub tart, for the --date
+is a stub that names its base and makes the image in the fake tart's list (or the REAL golden-build copy with stub tart, for the --date
 identity and an interrupt at clone and at publication); golden-gate is a stub that journals its clone and says GREEN;
 df and du are stubs. runner-journal and validate-class are the real ones; a copy of runner-journal can SIGKILL its
 caller right after it wrote one KEY (RU_KILL_AT), so a cell sees what a kill at that step boundary leaves.
@@ -28,8 +28,9 @@ from unittest import mock
 
 from tests.studio.support import REPO, bad_name, group_gone
 from tests.studio.test_runner_updater import BACKGROUND, FIX, HEALTHZ, IMG, IMG2, P, Rig, config, proc_line, read_text
-from tests.studio.test_runner_updater_state import Paths, fam, lib_run, lines_of, state, stop
+from tests.studio.test_runner_updater_state import Paths, cand, fam, lib_run, lines_of, state, stop
 from tests.studio import test_golden_build as gb
+from tests.studio import test_runner_enable as enable_rig
 
 FAM = 'mac-golden'
 OLD = IMG                      # liveapp-mac-golden-20261001: the image the family runs
@@ -131,6 +132,10 @@ if [[ ${1-} == --print-runner ]]; then
   else print -r -- "release literal $RUNNER_VERSION (no host pin)"; fi
   exit 0
 fi
+if [[ ${1-} == describe && $# == 2 ]]; then   # what it prints and its exit: scn/describe, a hook
+  [[ -f $S/describe ]] && source $S/describe
+  print -rl -- "image liveapp-mac-golden-$2" "work-vm gold-$2" "base %(base)s" "literal $RUNNER_VERSION $RUNNER_SHA"; exit 0
+fi
 [[ ${1-} == --date && $# == 2 ]] || exit 2
 [[ ! -e $F ]] || { print -r -- "golden-build: STOP the agent is enabled"; exit 1 }
 out=liveapp-mac-golden-$2 v=$RUNNER_VERSION
@@ -186,6 +191,7 @@ class Win:
         self.u = Paths(r)
         self.tools = os.path.dirname(r.script)
         self.scn = sb.mkdir('scn')
+        test.addCleanup(self.end_pull)
         self.vms = sb.mkdir('vms')
         self.pin = os.path.join(r.statedir, 'pin', FAM)
         os.makedirs(os.path.join(r.tartdir, 'vms'), exist_ok=True)
@@ -193,7 +199,7 @@ class Win:
         sb.copy_script('bin/validate-class', [])
         sb.copy_script('bin/runner-journal', [KILL_AT])           # the real one, with the kill hook (RU_KILL_AT)
         v = {'flag': r.flag, 'psd': r.psd, 'scn': self.scn, 'config': r.config, 'runner': r.runner, 'sha': SHA0, 'v': V0,
-             'pin': self.pin, 'vms': self.vms, 'log': r.runlog, 'unsig': UNSIG}
+             'pin': self.pin, 'vms': self.vms, 'log': r.runlog, 'unsig': UNSIG, 'base': gb.BASE}
         sb.stub('runner-disable', DISABLE % v, folder=self.tools)
         sb.stub('runner-enable', ENABLE % v, folder=self.tools)
         sb.stub('runner-start', START % v, folder=self.tools)
@@ -223,6 +229,7 @@ class Win:
         sb.write(os.path.join(r.psd, 'background'), ''.join(l + '\n' for l in BACKGROUND))
         sb.write(r.flag, '')
         sb.write(os.path.join(self.vms, OLD), '')
+        self.put('oci', gb.BASE)                 # the base image is on the host
         self.put('free-kib', 300 * GIB)
         self.put('img-kib', 50 * GIB)
         self.fix = {'pass': sb.write(sb.path('fix', 'pass.txt'), PASS_TEXT),
@@ -269,6 +276,15 @@ class Win:
     def output(self, name):
         """the lines of the window's NAME (build.out, gate.out)"""
         return lines_of(os.path.join(self.r.statedir, 'windows', self.windows()[0] + '.d', name))
+
+    def end_pull(self):
+        """what a red run left of a pull hook that wrote scn/pull.pid (it is in a process group of its own)"""
+        p = os.path.join(self.scn, 'pull.pid')
+        for pid in lines_of(p) if os.path.exists(p) else []:
+            try:
+                os.kill(int(pid), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
 
     # scenario
     def put(self, name, value=''):
@@ -618,6 +634,301 @@ class TestNotNow(unittest.TestCase):
         self.assertEqual(w.family(), None)
 
 
+class TestBaseBeforeCiStops(unittest.TestCase):
+    """THE BASE: a base image that `tart list --source oci` does not name is downloaded before every other check and
+    before runner-disable, with CI on; then step 1 runs again. A download that fails or is late is "not now": no child,
+    no folder, no runner-disable."""
+
+    PULL = ['pull', gb.BASE]
+    FAST = [('PULL_WAIT=3600', 'PULL_WAIT=1'), ('PULL_POLL=1 ', 'PULL_POLL=0.1 '), ('PULL_GRACE=10 ', 'PULL_GRACE=1 ')]
+    # the updater looks at the short limit only once the pull hook's scn/pull.pid is there. On a slow machine the limit
+    # can be over by then: the pull is late all the same, and the test knows its processes
+    FROM_PID = [('  if [[ $pg == <2-> ]]; then\n', '  if [[ $pg == <2-> ]]; then\n'
+                 '    until [[ -e ${REAL:h:h}/scn/pull.pid ]] || ! kill -0 -- -$pg; do /bin/sleep 0.05; done\n')]
+    LATE = '''/bin/sleep 600 &
+print -rl -- $$ $! > $SCN/pull.pid.new
+/bin/mv $SCN/pull.pid.new $SCN/pull.pid
+exec /bin/sleep 600
+'''
+
+    def win(self, hook=None, **kw):
+        w = Win(self, **kw)
+        os.remove(os.path.join(w.scn, 'oci'))
+        w.put('free-kib', 400 * GIB)
+        if hook:
+            w.hook('pull-hook', hook)
+        return w
+
+    def pulls(self, w):
+        return [c for c in w.calls('tart') if c[0] == 'pull']
+
+    def failed(self, w):
+        return os.path.join(w.r.statedir, 'download-failed')
+
+    def nothing(self, w, flag=True):
+        """no window, no folder of one, CI as it was"""
+        self.assertEqual((w.calls('runner-disable'), w.enables(), w.builds(), w.validates()), ([], [], [], []))
+        self.assertEqual(os.listdir(os.path.join(w.r.statedir, 'windows')), [])
+        self.assertEqual((os.path.exists(w.u.window), os.path.exists(w.r.flag), w.family()), (False, flag, None))
+
+    def not_now(self, w, why, cmd='rebuild', flag=True):
+        res = w.run(cmd)
+        self.assertEqual(res.returncode, 5, res.stdout + res.stderr)
+        line, = [l for l in res.stdout.splitlines() if ': not now: ' in l]
+        self.assertTrue(line.startswith('runner-updater: %s %s: not now: %s' % (cmd, FAM, why)), line)
+        self.assertTrue(line.endswith('; nothing changed'), line)
+        self.nothing(w, flag)
+        return res, line
+
+    def seen(self, w):
+        """the tools the window called, in order (the pull hook and the stubs' own logs): from scn/order"""
+        return lines_of(os.path.join(w.scn, 'order'))
+
+    def test_the_download_is_before_every_check_and_before_runner_disable(self):
+        for cmd in ('rebuild', 'switch-now'):
+            with self.subTest(cmd=cmd):
+                w = self.win()
+                note = '[[ -e %s ]] && f=on || f=off; print -r -- "%%s $f" >> $%%s/order\n' % w.r.flag
+                w.hook('pull-hook', note % ('pull', 'SCN'))
+                w.hook('validate-prehook.1', note % ('validate', 'S'))
+                w.hook('check-hook.1', note % ('check', 'S'))
+                w.hook('disable-hook.1', note % ('disabled', 'S'))
+                w.hook('build-hook', note % ('build', 'S'))
+                res = w.ok(cmd)
+                self.assertEqual(self.seen(w), ['pull on', 'check on', 'validate on', 'disabled off', 'build off'])
+                self.assertEqual(self.pulls(w), [self.PULL])
+                out = res.stdout
+                self.assertRegex(out, r'window: downloading the base image %s \(up to 60 min\); CI goes on '
+                                      r'meanwhile\n' % gb.BASE)
+                self.assertRegex(out, r'window: the base image is downloaded \(\d+ s\)\n')
+                self.assertLess(out.index('is downloaded'), out.index('window: DISK: free 400 GiB >= 250 GiB'))
+                self.assertEqual(w.keys(), HAPPY_KEYS)
+
+    def test_control_a_listed_base_is_not_downloaded(self):
+        w = self.win('exit 1\n')
+        w.put('oci', gb.BASE)
+        w.put('free-kib', 250 * GIB)            # no room for a download is needed
+        w.ok()
+        self.assertEqual(self.pulls(w), [])
+
+    def test_the_base_is_the_one_the_releases_builder_names(self):
+        w = self.win()
+        other = 'example.com/base@sha256:' + '7' * 64
+        w.hook('describe', 'print -r -- "base %s"; exit 0\n' % other)
+        w.ok()
+        self.assertEqual(self.pulls(w), [['pull', other]])
+        self.assertIn(['describe', today()], w.calls('golden-build'))
+
+    def test_a_describe_that_does_not_name_one_base_changes_nothing(self):
+        good = 'print -r -- "base %s"\n' % gb.BASE
+        for name, hook in (('an older builder', 'print -r -- "golden-build: STOP usage: golden-build [--date YYYYMMDD]"; exit 1\n'),
+                           ('a failure after a good line', good + 'exit 1\n'),
+                           ('no base line', 'print -r -- "image x"; exit 0\n'),
+                           ('two base lines', good * 2 + 'exit 0\n'),
+                           ('no digest', 'print -r -- "base example.com/base:latest"; exit 0\n')):
+            with self.subTest(name):
+                w = self.win()
+                w.hook('describe', hook)
+                res = w.run()
+                self.assertEqual(res.returncode, 1, res.stdout)
+                line, = stop_lines(res.stdout)
+                self.assertIn('STOP check failed: pre-window: golden-build describe %s ' % today(), line)
+                if name == 'an older builder':
+                    self.assertIn('golden-build: STOP usage', line)
+                self.assertEqual((self.pulls(w), w.calls('runner-disable'), w.windows()), ([], [], []))
+                self.assertTrue(os.path.exists(w.r.flag))
+
+    def test_a_failed_download_is_not_now_and_the_same_command_tries_again(self):
+        for cmd in ('rebuild', 'switch-now'):
+            with self.subTest(cmd=cmd):
+                w = self.win('print -r -- "pulling manifest..."; print -u2 -r -- "Error: the registry is down"; exit 1\n')
+                res, line = self.not_now(w, 'DOWNLOAD: the base image %s ' % gb.BASE, cmd)
+                self.assertIn('tart pull exit 1: Error: the registry is down', line)
+                self.assertNotIn(self.by_hand(w), line)
+                self.assertIn('run `runner-updater %s %s` again' % (cmd, FAM), line)
+                self.assertFalse(os.path.exists(self.failed(w)))     # a person's try holds no pass
+                self.not_now(w, 'DOWNLOAD: ', cmd)
+                self.assertEqual(self.pulls(w), [self.PULL] * 2)
+                os.remove(os.path.join(w.scn, 'pull-hook'))
+                w.ok(cmd)
+
+    def test_a_pull_that_leaves_no_listed_base_is_not_now(self):
+        w = self.win('exit 0\n')                 # it says 0 and adds nothing to the list
+        self.not_now(w, 'DOWNLOAD: ')
+        self.assertEqual(self.pulls(w), [self.PULL])
+
+    def test_a_late_download_is_ended_with_its_children(self):
+        for name, trap in (('TERM ends it', ''), ('it ignores TERM', "trap '' TERM\n")):
+            with self.subTest(name):
+                w = self.win(trap + self.LATE, extra_rewrites=self.FAST, win_rewrites=self.FROM_PID)
+                res, line = self.not_now(w, 'DOWNLOAD: ')      # the run itself ends in 120 s (Sandbox.run)
+                self.assertIn('did not end within ', line)
+                self.gone(w)
+
+    def by_hand(self, w):
+        return '`%s pull %s`' % (w.sb.path('fake', 'tart'), gb.BASE)
+
+    def test_a_late_download_names_the_pull_by_hand_and_after_it_the_window_downloads_nothing(self):
+        for cmd in ('rebuild', 'switch-now'):
+            with self.subTest(cmd=cmd):
+                w = self.win(self.LATE, extra_rewrites=self.FAST, win_rewrites=self.FROM_PID)
+                res, line = self.not_now(w, 'DOWNLOAD: ', cmd)
+                self.assertIn('run %s by hand as ci, while CI runs (no time limit), then run `runner-updater %s %s` again'
+                              % (self.by_hand(w), cmd, FAM), line)
+                w.put('oci', gb.BASE)                          # the pull by hand
+                w.ok(cmd)
+                self.assertEqual(self.pulls(w), [self.PULL])   # the late one
+
+    def test_a_pull_that_dies_with_no_exit_code_is_not_called_late(self):
+        w = self.win('kill -KILL 0\n')                         # its whole group: nothing writes pull.rc
+        p = w.sb.start(['/bin/zsh', '-f', w.r.script, 'rebuild', FAM], name='win')   # in a session of its own: with no
+        self.assertEqual(p.wait(timeout=120), 5, w.sb.output('win'))                 # group for the pull, only it dies
+        out = w.sb.output('win')[0]
+        self.assertIn(': not now: DOWNLOAD: ', out)
+        self.assertIn('tart pull ended and left no exit code', out)
+        self.assertNotIn('did not end within', out)
+        self.assertNotIn(self.by_hand(w), out)
+        self.nothing(w)
+
+    def test_a_window_that_finds_the_base_removes_the_record_of_a_download(self):
+        for cmd in ('rebuild', 'switch-now'):
+            with self.subTest(cmd=cmd):
+                w = self.win()
+                w.put('oci', gb.BASE)
+                w.sb.write(self.failed(w), '%d late\n' % (time.time() - 7200))
+                w.ok(cmd)
+                self.assertEqual((self.pulls(w), os.path.exists(self.failed(w))), ([], False))
+
+    def test_a_list_that_fails_with_ci_on_is_a_stop_with_no_download(self):
+        w = self.win()
+        w.put('oci-fail')
+        res = w.run()
+        self.assertEqual(res.returncode, 1, res.stdout)
+        self.assertIn('runner-updater: STOP check failed: pre-window: tart list --source oci failed', res.stdout)
+        self.assertEqual((self.pulls(w), w.calls('runner-disable'), w.windows()), ([], [], []))
+        self.assertTrue(os.path.exists(w.r.flag))
+
+    def test_the_download_does_not_see_the_callers_tart_settings(self):
+        w = self.win('print -r -- "${TART_HOME-none} ${TART_NO_AUTO_PRUNE-none}" > $SCN/pull-env\n')
+        res = w.run(env={'TART_HOME': w.sb.path('elsewhere'), 'TART_NO_AUTO_PRUNE': '1'})
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(lines_of(os.path.join(w.scn, 'pull-env')), ['none none'])
+
+    def test_a_term_during_the_build_after_a_download_ends_the_updater(self):
+        w = self.win()
+        w.hook('build-hook', 'kill -TERM $PPID\nexit 1\n')     # an updater that lives on would end the window itself
+        res = w.run()
+        self.assertEqual(self.pulls(w), [self.PULL])
+        self.assertEqual(res.returncode, -signal.SIGTERM, res.stdout + res.stderr)
+        self.assertTrue(os.path.exists(w.u.window))
+        self.assertEqual(w.windows(), [])
+
+    def gone(self, w):
+        for pid in lines_of(os.path.join(w.scn, 'pull.pid')):
+            ps = subprocess.run(['/bin/ps', '-o', 'stat=', '-p', pid], capture_output=True, text=True).stdout.strip()
+            self.assertTrue(ps == '' or ps.startswith('Z'), (pid, ps))
+
+    def test_a_clock_set_back_does_not_make_the_limit_longer(self):
+        w = self.win(self.LATE, extra_rewrites=self.FAST,
+                     win_rewrites=self.FROM_PID + [('(( end = EPOCHSECONDS + PULL_WAIT ))', '(( end = EPOCHSECONDS + 999999 ))')])
+        self.not_now(w, 'DOWNLOAD: ')
+
+    BLOCK = 'print -r -- $$ > $SCN/pull.pid.new\n/bin/mv $SCN/pull.pid.new $SCN/pull.pid\n'
+
+    def blocked(self, w, cmd=('rebuild', FAM)):
+        """a run of CMD whose pull waits until scn/go exists"""
+        w.hook('pull-hook', self.BLOCK + 'until [[ -e $SCN/go ]]; do /bin/sleep 0.05; done\n')
+        p = w.sb.start(['/bin/zsh', '-f', w.r.script] + list(cmd), name='win')
+        w.sb.wait_for(lambda: os.path.exists(os.path.join(w.scn, 'pull.pid')) or p.poll() is not None, 'the pull')
+        self.assertIsNone(p.poll(), w.sb.output('win'))
+        return p
+
+    def test_a_signal_during_the_download_leaves_no_process_and_no_folder(self):
+        for sig, group in ((signal.SIGTERM, False), (signal.SIGINT, True), (signal.SIGHUP, True)):
+            with self.subTest(sig=sig):
+                w = self.win()
+                p = self.blocked(w)
+                (os.killpg if group else os.kill)(p.pid, sig)
+                self.assertEqual(p.wait(timeout=60), 128 + sig, w.sb.output('win'))
+                self.gone(w)
+                self.nothing(w)
+
+    def test_an_interrupt_before_the_group_is_known_ends_the_download_too(self):
+        w = self.win(win_rewrites=[('& echo $!', '& /bin/sleep 1; echo $!')])
+        p = self.blocked(w)
+        os.killpg(p.pid, signal.SIGINT)
+        self.assertEqual(p.wait(timeout=60), 130, w.sb.output('win'))
+        self.gone(w)
+        self.nothing(w)
+
+    def test_the_other_runs_cope_while_it_downloads(self):
+        w = self.win()
+        p = self.blocked(w)
+        res = w.r.cmd('pass', ok=False)
+        self.assertEqual((res.returncode, res.stdout), (0, 'runner-updater: pass: another run holds the updater lock; this '
+                                                           'pass ends\n'))
+        self.assertIn('the updater is ON', w.status())
+        lock = subprocess.run(['/usr/bin/lockf', '-k', '-s', '-t', '0', w.r.lock, '/usr/bin/true'])
+        self.assertEqual(lock.returncode, 0, 'the runner lock is held: CI could not start again')
+        w.put('go')
+        self.assertEqual(p.wait(timeout=120), 0, w.sb.output('win'))
+
+    def test_ci_disabled_during_the_download_is_not_now(self):
+        for cmd in ('rebuild', 'switch-now'):
+            with self.subTest(cmd=cmd):
+                w = self.win()
+                w.hook('pull-hook', '/bin/rm -f %s\n' % w.r.flag)
+                self.not_now(w, 'START STATE: CI is disabled (%s is absent)' % w.r.flag, cmd, flag=False)
+                self.assertEqual(self.pulls(w), [self.PULL])
+
+    def test_ci_disabled_before_it_starts_no_download(self):
+        w = self.win()
+        os.remove(w.r.flag)
+        self.not_now(w, 'START STATE: CI is disabled (%s is absent)' % w.r.flag, flag=False)
+        self.assertEqual(self.pulls(w), [])
+
+    def test_a_config_edited_during_the_download_is_not_now_then_the_next_run_uses_it(self):
+        w = self.win()
+        w.hook('pull-hook', 'print -r -- "# a hand edit" >> %s\n' % w.r.config)
+        self.not_now(w, '%s changed during the download' % w.r.config)
+        os.utime(w.r.config, (P[2] - 60, P[2] - 60))        # runscaler started after it
+        w.ok()
+        self.assertEqual(w.config_now(), switched_config(w.pre + b'# a hand edit\n', 'liveapp-mac-golden-' + today()))
+        self.assertEqual(self.pulls(w), [self.PULL])
+
+    def test_step_1_runs_again_after_the_download(self):
+        w = self.win()                          # an output of today's name appears meanwhile
+        w.hook('pull-hook', ': > $VMS/liveapp-mac-golden-%s\n' % today())
+        res = w.run()
+        self.assertEqual(res.returncode, 1, res.stdout)
+        self.assertIn('STOP check failed: pre-window: liveapp-mac-golden-%s already exists' % today(), res.stdout)
+        self.assertEqual(w.calls('runner-disable'), [])
+
+    def test_the_date_is_read_again_after_the_download(self):
+        w = self.win(win_rewrites=[("date=$(strftime '%Y%m%d' $EPOCHSECONDS)",
+                                    "date=$(strftime '%Y%m%d' $(( EPOCHSECONDS + $(/bin/cat $LOGDIR/later 2>/dev/null || print 0) )))")])
+        w.hook('pull-hook', 'print 86400 > %s/later\n' % w.r.logdir)
+        w.ok()
+        d = time.strftime('%Y%m%d', time.gmtime(time.time() + 86400))
+        self.assertEqual((w.value('date'), w.builds()), (d, [['--date', d]]))
+        self.assertEqual(w.config_now(), switched_config(w.pre, 'liveapp-mac-golden-' + d))
+
+    def test_a_disk_between_the_two_sums_is_refused_before_the_download(self):
+        w = self.win()
+        w.put('free-kib', 295 * GIB - 1)         # 294 GiB: enough for the window (250), not for the download too
+        res = w.run()
+        self.assertEqual(res.returncode, 1, res.stdout)
+        self.assertIn("runner-updater: STOP DISK: free disk 294 GiB < 295 GiB (the builder's floor 200 GiB + the image %s "
+                      '50 GiB + the base image to download 45 GiB)' % OLD, res.stdout)
+        self.assertEqual((self.pulls(w), w.calls('runner-disable')), ([], []))
+
+    def test_control_a_disk_at_the_larger_sum_downloads(self):
+        w = self.win()
+        w.put('free-kib', 295 * GIB)
+        w.ok()
+        self.assertEqual(self.pulls(w), [self.PULL])
+
+
 class TestPreWindowStops(unittest.TestCase):
     """A failure before runner-disable: a STOP held in the state, no runner-disable, NO drain, no journal."""
 
@@ -700,14 +1011,6 @@ class TestPreWindowStops(unittest.TestCase):
         w = Win(self)
         w.validate('unknown', call=1)
         self.stopped(w, 'check failed', 'pre-window validate (pre) is UNKNOWN (exit 1)')
-
-    def test_control_three_api_only_at_pre_validate_count_as_pass(self):
-        w = Win(self)
-        for n in (1, 2, 3):
-            w.validate('api', call=n)
-        w.ok()
-        self.assertEqual([l for l in w.journal() if l.startswith('validate pre')],
-                         ['validate pre 1 API-ONLY', 'validate pre 2 API-ONLY', 'validate pre 3 API-ONLY'])
 
     def test_a_later_good_window_clears_the_held_window_stops_and_keeps_the_others(self):
         # the other STOP: a ROLLED BACK of an older version (a newer release proceeds alone past it). Not JOBS FAIL ON
@@ -811,14 +1114,6 @@ class TestAfterDisable(unittest.TestCase):
         self.assertIn('\n%s: STOP check failed (runner %s): %s' % (FAM, V0, text), w.status())
         return res
 
-    def test_the_runner_lock_held_at_the_config_edit_says_held(self):
-        # zsystem flock -t 0 returns 1 on a held lock (measured): the window read it as "cannot take"; with -t 0.01 it
-        # returns 2, and the text names who holds it (S3b-5 A8)
-        w = Win(self)
-        hold_runner_lock(w)
-        self.back(w, 'the runner lock %s is held: runscaler, an install, wall-check, golden-build or golden-gate is '
-                     'running' % w.r.lock)
-
     def test_the_build_fails(self):
         w = Win(self)
         w.put('build-fail')
@@ -896,17 +1191,353 @@ class TestAfterDisable(unittest.TestCase):
         # the target was installed once: the validate saw it
         self.assertEqual(w.validates()[2][2], w.value('edited-sha'))
 
-    def test_three_api_only_after_the_build_and_after_the_edit_reach_enable_done(self):
-        for calls in ((2, 3, 4), (3, 4, 5)):
-            with self.subTest(calls=calls):
+    def test_three_api_only_after_the_edit_reach_enable_done(self):
+        w = Win(self)
+        for n in (3, 4, 5):
+            w.validate('api', call=n)
+        w.ok()
+        self.assertIn('enable-done', w.keys())
+        self.assertEqual(w.config_now(), switched_config(w.pre, 'liveapp-mac-golden-' + today()))
+        self.assertEqual(w.family()['stops'], [])
+
+
+class TestSwitchNeedsAFullPass(unittest.TestCase):
+    """A SWITCH NEEDS A FULL PASS: runscaler checks the image only after GitHub's API answers, so API-ONLY never counts
+    as a pass at a switch's `pre` (three: not now, nothing changed) and `target` (tried again for TARGET_WAIT, then the
+    old image). `post` and `hand` keep the three tries, and so does a rollback (test_runner_updater_rollback.py). The
+    rig's tries of `target` are 0.1 s apart."""
+
+    API = '  ✗ scaleset[0] "mac-ci-example" GitHub API: '
+
+    def tries(self, w, step):
+        return [l for l in w.journal() if l.startswith('validate %s ' % step)]
+
+    def past_the_limit(self, sets=('mac-a',), **kw):
+        """a window whose target validate stays API-ONLY past a limit of 1 s"""
+        w = Win(self, extra_rewrites=[('TARGET_WAIT=1800', 'TARGET_WAIT=1')], **kw)
+        w.r.set_curl(json.dumps(healthz(*sets)))
+        w.validate('api')
+        w.validate('pass', call=1)
+        res = w.run()
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        return w, res, os.path.join(w.vms, 'liveapp-mac-golden-' + today())
+
+    def test_three_api_only_at_pre_are_not_now(self):
+        for cmd in ('rebuild', 'switch-now'):
+            with self.subTest(cmd=cmd):
                 w = Win(self)
-                for n in calls:
+                w.validate('api')
+                res = w.run(cmd)
+                self.assertEqual(res.returncode, 5, res.stdout + res.stderr)
+                line, = [l for l in res.stdout.splitlines() if ': not now: ' in l]
+                self.assertTrue(line.startswith('runner-updater: %s %s: not now: PRE-VALIDATE: ' % (cmd, FAM)), line)
+                self.assertIn(self.API, line)            # the validate line: an expired token reads as API-ONLY too
+                self.assertTrue(line.endswith('; nothing changed'), line)
+                self.assertNotIn('validate-pre-', res.stdout)   # its folder goes: no line names a file in it
+                self.assertEqual(len(w.validates()), 3)
+                self.assertEqual((w.calls('runner-disable'), w.builds(), os.path.exists(w.u.window)), ([], [], False))
+                self.assertEqual(os.listdir(os.path.join(w.r.statedir, 'windows')), [])   # its folder went
+                self.assertEqual((w.family(), w.config_now(), os.path.exists(w.r.flag)), (None, w.pre, True))
+
+    def test_api_only_at_pre_3_days_from_eligibility_is_no_idle(self):
+        w = Win(self, extra_rewrites=[(TestNotNow.SINCE, '  since=$(( now - %d ))' % (3 * 86400))])
+        w.validate('api')
+        res = w.run()
+        self.assertEqual(res.returncode, 1, res.stdout)
+        self.assertIn('runner-updater: STOP NO IDLE: PRE-VALIDATE: ', res.stdout)
+        self.assertEqual([s['stop'] for s in w.family()['stops']], ['NO IDLE'])
+        self.assertEqual(w.calls('runner-disable'), [])
+        d, = os.listdir(os.path.join(w.r.statedir, 'windows'))       # a held STOP keeps the folder: its validate outputs
+        self.assertIn('validate-pre-3.out', os.listdir(os.path.join(w.r.statedir, 'windows', d)))
+        # `switch-now` needs the same validate, so it is not the way out: `retry` is, and the next pass tries again
+        line, = [l for l in w.status().splitlines() if l.startswith(FAM + ': STOP NO IDLE')]
+        self.assertTrue(line.endswith('. Next: `runner-updater retry %s`' % FAM), line)
+        self.assertNotIn('switch-now', line)
+        self.assertIn('cleared NO IDLE', w.r.cmd('retry', FAM).stdout)
+        self.assertEqual(w.family()['stops'], [])
+
+    def test_control_a_pass_at_the_third_pre_try_goes_on(self):
+        w = Win(self)
+        w.validate('api', call=1)
+        w.validate('api', call=2)
+        w.ok()
+        self.assertEqual(self.tries(w, 'pre'), ['validate pre 1 API-ONLY', 'validate pre 2 API-ONLY', 'validate pre 3 PASS'])
+
+    def test_the_target_is_tried_again_until_it_passes_with_one_build(self):
+        w = Win(self)
+        for n in range(2, 7):                            # five: more than the three tries of the other steps
+            w.validate('api', call=n)
+        w.ok()
+        self.assertEqual(self.tries(w, 'target'), ['validate target %d API-ONLY' % n for n in range(1, 6)]
+                         + ['validate target 6 PASS'])
+        out = 'liveapp-mac-golden-' + today()
+        self.assertEqual((w.config_now(), len(w.builds())), (switched_config(w.pre, out), 1))
+        self.assertEqual((w.family()['candidate']['lines'], w.family()['stops']), ({'mac-a': out}, []))
+        self.assertTrue(os.path.exists(os.path.join(w.vms, out)))
+        self.assertNotIn('delete', w.keys())
+
+    def test_past_the_limit_the_old_image_runs_and_the_new_one_goes(self):
+        w, res, out = self.past_the_limit()
+        stop_line, = stop_lines(res.stdout)
+        self.assertTrue(stop_line.startswith("runner-updater: STOP check failed: GitHub's API did not answer"), stop_line)
+        self.assertIn('`runner-updater retry %s`' % FAM, stop_line)
+        self.assertIn(self.API, stop_line)
+        self.assertEqual({l.split()[-1] for l in self.tries(w, 'target')}, {'API-ONLY'})
+        # the name to use is in the journal's STOP line too: RECOVER holds a STOP again from it, cut at 900 bytes
+        self.assertIn('`runner-updater retry %s`, then `runner-updater rebuild %s` again' % (FAM, FAM), w.value('stop'))
+        n = len(self.tries(w, 'target'))
+        self.assertRegex(stop_line, r' in each of its %d tries in \d+ s \(exit 1\): ' % n)
+        self.assertEqual((w.config_now(), os.path.exists(w.r.flag)), (w.pre, True))
+        self.assertEqual([e[2] for e in w.enables()], [sha(w.pre)])
+        self.assertNotIn('edited-sha', w.keys())         # no config named the image
+        self.assertFalse(os.path.exists(out))
+        self.assertEqual(w.value('delete'), os.path.basename(out))
+        self.assertEqual([c for c in w.calls('tart') if c[0] == 'delete'], [['delete', os.path.basename(out)]])
+        k = w.keys()
+        self.assertLess(k.index('running'), k.index('delete'))      # CI first
+        self.assertTrue(os.path.exists(os.path.join(w.vms, OLD)))
+        # `retry`, and a new window on the same UTC day
+        self.assertEqual([s['stop'] for s in w.family()['stops']], ['check failed'])
+        self.assertIn('cleared check failed', w.r.cmd('retry', FAM).stdout)
+        w.validate('pass')
+        w.ok()
+        self.assertEqual(w.config_now(), switched_config(w.pre, os.path.basename(out)))
+        self.assertTrue(os.path.exists(out))
+
+    def test_past_the_limit_an_image_a_config_line_names_is_kept(self):
+        out = 'liveapp-mac-golden-' + today()
+        w, res, path = self.past_the_limit(sets=('mac-a', 'mac-c'), cfg=config((('mac-a', OLD), ('mac-c', out))))
+        self.assertTrue(os.path.exists(path), res.stdout)
+        self.assertNotIn('delete', w.keys())
+
+    def test_past_the_limit_an_image_the_state_names_is_kept(self):
+        out = 'liveapp-mac-golden-' + today()
+        for member in ({'previous': {'mac-a': out}}, {'candidate': cand(V0, {'mac-a': out}, 1)}):
+            with self.subTest(member=member):
+                w, res, path = self.past_the_limit(s=state(on=True, families={'other': fam(**member)}, images={OLD: V0}))
+                self.assertTrue(os.path.exists(path), res.stdout)
+                self.assertIn('%s stays: the state names it' % out, res.stdout)
+                self.assertNotIn('delete', w.keys())
+
+    def test_control_another_class_ends_the_tries_at_once_and_keeps_the_image(self):
+        for kind, cls in (('nonapi', 'NON-API'), ('unknown', 'UNKNOWN')):
+            with self.subTest(kind=kind):
+                w = Win(self)
+                for n in range(2, 6):
                     w.validate('api', call=n)
-                w.ok()
-                self.assertIn('enable-done', w.keys())
-                out = 'liveapp-mac-golden-' + today()
-                self.assertEqual(w.config_now(), switched_config(w.pre, out))
-                self.assertEqual(w.family()['stops'], [])
+                w.validate(kind, call=6)
+                res = w.run()
+                self.assertEqual(res.returncode, 1, res.stdout)
+                self.assertIn('runner-updater: STOP check failed: validate (target) is %s (exit 1)' % cls, res.stdout)
+                self.assertEqual(self.tries(w, 'target')[-1], 'validate target 5 ' + cls)
+                self.assertEqual((len(w.validates()), w.config_now()), (6, w.pre))
+                self.assertTrue(os.path.exists(os.path.join(w.vms, 'liveapp-mac-golden-' + today())))
+
+    def test_past_the_limit_a_window_of_a_due_release_names_retry_alone(self):
+        held = stop(FAM, 'NO IDLE', version=V2, detail={'text': 'x', 'sha': SHA2})
+        w = Win(self, extra_rewrites=[('TARGET_WAIT=1800', 'TARGET_WAIT=0')],
+                s=state(on=True, families={FAM: fam(stops=[held])}, images={OLD: V0}))
+        w.validate('api', call=2)
+        res = w.run('switch-now')
+        line, = stop_lines(res.stdout)
+        self.assertIn('`runner-updater retry %s`; the next pass starts a new window: ' % FAM, line)
+
+    def test_a_clock_set_back_does_not_make_the_wait_longer(self):
+        # the time of the last try, as a clock set back after the first try leaves it: far away
+        w = Win(self, extra_rewrites=[('TARGET_WAIT=1800', 'TARGET_WAIT=1')],
+                win_rewrites=[('(( last = EPOCHSECONDS + TARGET_WAIT ))', '(( last = EPOCHSECONDS + 999999 ))')])
+        w.validate('api')
+        w.validate('pass', call=1)
+        self.assertEqual(w.run().returncode, 1)
+        self.assertEqual(len(self.tries(w, 'target')), 11)           # 1 s / 0.1 s + 1
+
+    def test_each_step_sleeps_its_own_gap(self):
+        w = Win(self, extra_rewrites=[('VALIDATE_GAP=0', 'VALIDATE_GAP=7'), ('TARGET_GAP=0.1', 'TARGET_GAP=9')],
+                win_rewrites=[('/bin/sleep $gap', 'print -r -- "$step $gap" >> $ru_w_dir/gaps')])
+        for n in (1, 3, 5):                              # pre: 1, 2; target: 3, 4; post: 5, 6
+            w.validate('api', call=n)
+        w.ok()
+        self.assertEqual(w.output('gaps'), ['pre 7', 'target 9', 'post 7'])
+
+    def test_control_three_api_only_on_a_persons_file_still_enable_ci_on_it(self):
+        w = Win(self)
+        w.hook('check-hook.2', 'print -r -- "# a hand edit" >> %s\n' % w.r.config)
+        for n in (3, 4, 5):                              # `hand`: CI is down, and the file may have run before
+            w.validate('api', call=n)
+        w.run()
+        self.assertEqual(self.tries(w, 'hand'), ['validate hand %d API-ONLY' % n for n in (1, 2, 3)])
+        self.assertEqual([e[2] for e in w.enables()], [sha(w.pre + b'# a hand edit\n')])
+
+
+class TestTargetHoldsTheRunnerLock(unittest.TestCase):
+    """From before the first `target` try to the end of the config edit the window holds the runner lock, so a person's
+    runner-enable is refused, as during a build; the lock is free before the window's own runner-enable. CI turned on by
+    hand all the same (FLAG written without runner-enable), or a lock that somebody holds: STOP HAND CHANGE, with ONE
+    runner-disable in the window, no runner-enable and the config untouched."""
+
+    def hands_off(self, w, res):
+        """the window ended with HAND CHANGE and touched nothing more"""
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        line, = stop_lines(res.stdout)
+        self.assertTrue(line.startswith('runner-updater: STOP HAND CHANGE: '), line)
+        self.assertEqual((len(w.calls('runner-disable')), w.enables(), w.config_now()), (1, [], w.pre))
+        self.assertNotIn('edited-sha', w.keys())
+        return line
+
+    def flag_wins(self, w, tries, image):
+        res = w.run()
+        self.hands_off(w, res)
+        self.assertTrue(os.path.exists(w.r.flag))
+        self.assertFalse(os.path.exists(w.u.window), res.stdout)      # closed: CI is on, there is nothing to recover
+        self.assertEqual([s['stop'] for s in w.family()['stops']], ['HAND CHANGE'])
+        self.assertEqual(len(w.validates()) - 1, tries)
+        self.assertEqual(os.path.exists(os.path.join(w.vms, 'liveapp-mac-golden-' + today())), image)
+
+    def test_flag_before_the_first_try(self):
+        w = Win(self)
+        w.hook('check-hook.2', ': > %s\n' % w.r.flag)
+        self.flag_wins(w, tries=0, image=True)
+
+    def test_flag_between_two_tries(self):
+        w = Win(self, win_rewrites=[('/bin/sleep $gap', ': > $FLAG')])
+        w.validate('api', call=2)
+        self.flag_wins(w, tries=1, image=False)
+
+    def test_flag_during_the_try_that_passes(self):
+        w = Win(self)
+        w.validate('api', call=2)
+        w.hook('validate-hook.3', ': > %s\n' % w.r.flag)
+        self.flag_wins(w, tries=2, image=True)
+
+    def test_flag_at_the_limit(self):
+        w = Win(self, extra_rewrites=[('TARGET_WAIT=1800', 'TARGET_WAIT=0')])
+        w.validate('api', call=2)
+        w.hook('validate-hook.2', ': > %s\n' % w.r.flag)
+        self.flag_wins(w, tries=1, image=False)
+
+    def test_the_real_runner_enable_is_refused_in_the_wait(self):
+        w = Win(self)
+        e = enable_rig.Rig(self)
+        text = read_text(e.script)
+        for old, new in (('FLAG=' + e.flag, 'FLAG=' + w.r.flag), ('LOCK=' + e.lock, 'LOCK=' + w.r.lock),
+                         ('LOCKFREE=' + e.sb.path('fake', 'runner-lock-free'),
+                          'LOCKFREE=' + os.path.join(w.tools, 'runner-lock-free'))):       # the REAL one
+            self.assertIn(old + '\n', text)
+            text = text.replace(old + '\n', new + '\n')
+        w.sb.write(e.script, text)
+        said = w.sb.path('person.out')
+        w.validate('api', call=2)
+        shown = w.sb.path('status.out')
+        w.hook('validate-hook.2', '/bin/zsh -f %s > %s 2>&1\nprint -r -- "rc $?" >> %s\n/bin/zsh -f %s status > %s 2>&1\n'
+               % (e.script, said, said, w.r.script, shown))
+        w.ok()
+        self.assertEqual(lines_of(said), ['runner-enable: REFUSE the runner lock is not free (held): runscaler, an '
+                                          'install, wall-check, golden-build or golden-gate is running, or an updater '
+                                          'window holds it: `runner-updater status` then shows an open window journal, '
+                                          'and the lock is free when that window ends', 'rc 1'])
+        self.assertIn('runner-updater: status: a window journal is open: ', read_text(shown))   # what the refusal names
+        self.assertEqual((len(w.calls('runner-disable')), len(w.enables())), (1, 1))
+        self.assertEqual(w.config_now(), switched_config(w.pre, 'liveapp-mac-golden-' + today()))
+        os.remove(w.r.flag)                              # the control: the same script writes FLAG once the lock is free
+        res = w.sb.run(['/bin/zsh', '-f', e.script])
+        self.assertEqual((res.returncode, os.path.exists(w.r.flag)), (0, True), res.stdout + res.stderr)
+
+    def test_the_lock_is_free_at_the_windows_own_runner_enable(self):
+        # a child that validate leaves behind has the window's open files: it must not keep the lock
+        child = '/bin/sleep 4 > /dev/null 2>&1 &!\n'
+        for name, kinds in (('pass', ('api', 'pass')), ('limit', ('api',)), ('non-api', ('api', 'nonapi')),
+                            ('unknown', ('api', 'unknown'))):
+            with self.subTest(end=name):
+                w = Win(self, extra_rewrites=[('TARGET_WAIT=1800', 'TARGET_WAIT=0')] if name == 'limit' else [])
+                for n, kind in enumerate(kinds, 2):
+                    w.validate(kind, call=n)
+                w.hook('validate-hook.2', child + '/bin/zsh -f %s/runner-lock-free > %s/in-the-wait\n' % (w.tools, w.scn))
+                w.hook('enable-hook.1', '/bin/zsh -f %s/runner-lock-free > %s/at-enable\n' % (w.tools, w.scn))
+                w.run()
+                self.assertEqual(lines_of(os.path.join(w.scn, 'in-the-wait')), ['held'])
+                self.assertEqual(lines_of(os.path.join(w.scn, 'at-enable')), ['free'])
+                self.assertEqual((len(w.calls('runner-disable')), len(w.enables())), (1, 1))
+
+    def test_a_kill_in_the_wait_frees_the_lock(self):
+        w = Win(self)
+        w.validate('api', call=2)
+        w.hook('validate-hook.2', '/bin/sleep 4 > /dev/null 2>&1 &!\n/bin/zsh -f %s/runner-lock-free > %s/in-the-wait\n'
+               % (w.tools, w.scn))
+        self.assertEqual(w.run(env={'RU_KILL_AT': 'validate:2'}).returncode, KILLED)
+        self.assertEqual(w.journal()[-1], 'validate target 1 API-ONLY')
+        self.assertEqual(lines_of(os.path.join(w.scn, 'in-the-wait')), ['held'])
+        res = w.sb.run(['/bin/zsh', '-f', os.path.join(w.tools, 'runner-lock-free')])
+        self.assertEqual(res.stdout.split(), ['free'], res.stderr)
+
+    def test_a_lock_somebody_holds_with_ci_on_closes_the_window(self):
+        w = Win(self)
+        w.hook('check-hook.2', ': > %s\n' % w.r.flag)       # a person's CI: FLAG is back, and runscaler holds the lock
+        hold_runner_lock(w)
+        self.flag_wins(w, tries=0, image=True)
+        self.assertIn('the runner lock %s is held: ' % w.r.lock, w.value('stop'))
+
+    def test_a_lock_somebody_holds_leaves_the_journal_open_for_recover(self):
+        w = Win(self)
+        holder = w.sb.hold_lock(w.r.lock, name='runner-lock-holder')
+        line = self.hands_off(w, w.run())
+        self.assertIn('the runner lock %s is held: runscaler, an install, wall-check, golden-build or golden-gate is '
+                      'running' % w.r.lock, line)
+        self.assertEqual((os.path.exists(w.r.flag), os.path.exists(w.u.window)), (False, True))
+        self.assertEqual(len(w.validates()), 1)
+        holder.terminate()                               # lockf ends its command's lock with it
+        holder.wait()
+        w.r.cmd('pass', ok=False)                        # RECOVER: the lock is free, FLAG absent: CI comes back
+        self.assertEqual((os.path.exists(w.r.flag), os.path.exists(w.u.window), w.config_now()), (True, False, w.pre))
+        self.assertEqual([s['stop'] for s in w.family()['stops']], ['HAND CHANGE'])
+        self.assertEqual(len(w.calls('runner-disable')), 1)
+
+
+class TestOnlyTheWindowsOwnInstallGoesBack(unittest.TestCase):
+    """The backup goes back only over a file that THIS window installed: a person's file with the target's very bytes
+    stays, and so does the image it names."""
+
+    def mine(self, w, runs=True):
+        """the person's file stays, with its image; (RUNS) CI runs it"""
+        out = 'liveapp-mac-golden-' + today()
+        self.assertEqual(w.config_now(), switched_config(w.pre, out))
+        self.assertTrue(os.path.exists(os.path.join(w.vms, out)))
+        self.assertNotIn('restore', w.keys())
+        self.assertNotIn('delete', w.keys())
+        if runs:
+            self.assertFalse(os.path.exists(w.u.window))
+            self.assertTrue(os.path.exists(w.r.flag))
+            self.assertEqual(w.enables()[-1][2], sha(w.config_now()))
+            self.assertIn('HAND CHANGE', [s['stop'] for s in w.family()['stops']])
+
+    def test_at_the_limit(self):
+        w = Win(self, extra_rewrites=[('TARGET_WAIT=1800', 'TARGET_WAIT=0')])
+        w.validate('api', call=2)
+        w.hook('validate-hook.2', '/bin/cp -- $cfg %s\n' % w.r.config)
+        res = w.run()
+        self.assertEqual(res.returncode, 1, res.stdout)
+        self.assertIn('runner-updater: STOP HAND CHANGE: ', res.stdout)
+        self.assertEqual(w.enables(), [])
+        self.mine(w, runs=False)
+        w.r.cmd('pass', ok=False)                        # RECOVER validates it, then CI goes on it
+        self.mine(w)
+
+    def test_under_the_lock_when_runner_enable_then_refuses_once(self):
+        w = Win(self)
+        w.hook('validate-hook.2', '/bin/cp -- $cfg %s\n' % w.r.config)
+        w.put('enable-refuse.1')                         # a pre-close failure: the window's edit would go back
+        w.run()
+        self.assertEqual(len(w.enables()), 2)
+        self.mine(w)
+
+    def test_under_the_lock_then_recover(self):
+        w = Win(self)
+        w.hook('validate-hook.2', '/bin/cp -- $cfg %s\n' % w.r.config)
+        w.validate('unknown', call=3)                    # `hand`: CI stays down, the journal stays open
+        w.run()
+        self.assertTrue(os.path.exists(w.u.window))
+        self.mine(w, runs=False)
+        w.r.cmd('pass', ok=False)
+        self.mine(w)
 
 
 class TestHandChange(unittest.TestCase):
@@ -1562,7 +2193,7 @@ class TestHandChangeAfterTheInstall(unittest.TestCase):
     ONCE = '[[ -f ${0:h}/done ]] || { print -r -- "# a hand edit" >> %s; : > ${0:h}/done }\n'
 
     def test_an_edit_between_two_tries_is_never_validated(self):
-        w = Win(self, win_rewrites=[('/bin/sleep $VALIDATE_GAP', '/bin/zsh -f $RU_TEST_HOOK')])
+        w = Win(self, win_rewrites=[('/bin/sleep $gap', '/bin/zsh -f $RU_TEST_HOOK')])
         hook = self.hook_file(w, 'gap', self.ONCE % w.r.config)
         w.validate('api', call=3)                 # post-edit try 1: API-ONLY; the edit lands before try 2
         found = switched_config(w.pre, 'liveapp-mac-golden-' + today()) + b'# a hand edit\n'

@@ -23,7 +23,8 @@
 # output (the stage's verdict table and census among it) is also appended to LOGDIR/golden-<yyyymmdd>.log. INT, TERM
 # and HUP end the build through `exit`, so that cleanup runs; tee -i lets a Ctrl-C's cleanup lines into the log too.
 # The build VM's console log is LOGDIR/golden-<yyyymmdd>-vm.log. It stops BEFORE `tart pull` when the host's macOS
-# major is below BASE_MACOS_MAJOR (the base image's; a guest newer than the host does not boot).
+# major is below BASE_MACOS_MAJOR (the base image's; a guest newer than the host does not boot). It pulls only a base
+# that `tart list --source oci` does not name by its digest: `tart pull` asks the registry even for an image it has.
 # Its last step before `tart stop` is the eMudhra stage, bin/golden-emudhra of the same tree (docs/design.md, "The
 # eMudhra stage"): the build STOPS when the stage exits non-zero, so no image is made. The runner tarball stays in the
 # guest until that stage (it compares bin/ and externals/ with it) and is removed right after it. Then `sync` in the
@@ -132,7 +133,9 @@ free=$(/bin/df -Pk $vol | /usr/bin/awk 'NR==2 {print int($4/1048576)}')
 [[ $free =~ '^[0-9]+$' ]] || die "cannot read the free disk of $vol"
 (( free >= FLOOR_GIB )) || die "free disk ${free} GiB < ${FLOOR_GIB} GiB"
 clean
-tart pull $BASE > /dev/null || die "tart pull failed"
+if have=$(tart list --source oci -q 2>/dev/null) && [[ -n ${(M)${(f)have}:#$BASE} ]]; then say "the base image is on this host: no download"
+else tart pull $BASE > /dev/null || die "tart pull failed"
+fi
 tart clone $BASE $GOLD || die "tart clone failed"
 tart set $GOLD --disk-size $DISK_GB || die "tart set --disk-size $DISK_GB failed"
 say "cloned $GOLD; booting it behind the wall (real-run)"

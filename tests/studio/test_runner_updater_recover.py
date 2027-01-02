@@ -396,6 +396,35 @@ class TestStep3Delete(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(w.vms, out_name())))
         self.assertNotIn('delete', w.keys())
 
+    def test_a_kill_while_the_target_waits_for_github_s_api(self):
+        # the fifth try of a switch's target validate: CI comes back on the pre-window config, and the image that no
+        # config ever named goes, so `retry` and a new window on the same UTC day start
+        w = Win(self)
+        w.validate('api')
+        w.validate('pass', call=1)
+        killed(self, 'validate:6', w)
+        self.assertEqual(w.journal()[-1], 'validate target 5 API-ONLY')
+        self.assertFalse(os.path.exists(w.r.flag))
+        recover(w, ok=1)
+        assert_closed(self, w)
+        assert_runs(self, w, w.pre)
+        self.assertEqual((stops(w), w.value('delete')), (['check failed'], out_name()))
+        self.assertFalse(os.path.exists(os.path.join(w.vms, out_name())))
+        w.r.cmd('retry', FAM)
+        w.validate('pass')
+        w.ok()
+        self.assertEqual(w.config_now(), switched_config(w.pre, out_name()))
+
+    def test_control_a_kill_after_the_target_passed_keeps_the_output(self):
+        w = Win(self)
+        w.validate('api', call=2)
+        killed(self, 'validate:3', w)
+        self.assertEqual(w.journal()[-1], 'validate target 2 PASS')
+        recover(w, ok=1)
+        assert_runs(self, w, w.pre)
+        self.assertTrue(os.path.exists(os.path.join(w.vms, out_name())))
+        self.assertNotIn('delete', w.keys())
+
     def test_a_name_a_config_line_names_is_kept(self):
         w = Win(self)
         w.put('gate', 1)
@@ -1002,6 +1031,21 @@ class TestNoJq(unittest.TestCase):
         self.assertEqual(len(w.enables()), 1)
         self.assertEqual(stops(w), ['check failed'])
 
+    def test_jq_failing_the_new_image_stays_until_the_state_can_be_read(self):
+        d = tmp(self)
+        off = os.path.join(d, 'off')
+        wrap = write_exec(os.path.join(d, 'jq'), '#!/bin/zsh -f\n[[ -f %s ]] && exit 5\nexec %s "$@"\n' % (off, the_jq()))
+        w = Win(self, jq=wrap)
+        w.put('gate', 1)
+        killed(self, 'gate', w)
+        recover(w, env={'RU_JQ_OFF_AT': 'recover-wait', 'RU_JQ_OFF': off})
+        self.assertTrue(os.path.exists(os.path.join(w.vms, out_name())))   # the state may name it: not known
+        assert_runs(self, w, w.pre)                              # CI is back all the same
+        os.remove(off)
+        recover(w, ok=1)
+        assert_closed(self, w)
+        self.assertFalse(os.path.exists(os.path.join(w.vms, out_name())))
+
 
 class TestJournalPatterns(unittest.TestCase):
     """RECOVER reads the journal ONLY by the window header's patterns: a line no pattern reads is a STOP, and RECOVER
@@ -1015,6 +1059,20 @@ class TestJournalPatterns(unittest.TestCase):
         self.assertIn('runner-updater: STOP RECOVER cannot read the window journal', res.stdout)
         self.assertTrue(os.path.exists(w.u.window))
         self.assertEqual((w.enables(), n_disable(w)), ([], 1))
+
+    def test_only_the_target_has_a_try_number_above_3(self):
+        w = killed(self, 'build-start')
+        with open(w.u.window) as f:
+            text = f.read()
+        for line in ('validate pre 4 PASS', 'validate post 4 API-ONLY', 'validate hand 10 PASS',
+                     'validate target 0 PASS'):
+            with self.subTest(line=line):
+                w.sb.write(w.u.window, text + line + '\n')
+                self.assertIn("a 'validate' value RECOVER does not read", recover(w, ok=1).stdout)
+                self.assertEqual(w.enables(), [])
+        w.sb.write(w.u.window, text + 'validate target 31 API-ONLY\n')      # the control: it is read
+        recover(w, ok=1)
+        assert_closed(self, w)
 
     def test_an_unknown_key(self):
         w = killed(self, 'build-start')

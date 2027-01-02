@@ -128,6 +128,7 @@ class Rig:
             ('DF=/bin/df', 'DF=' + sb.path('tools-disk', 'df')),
             ('DU=/usr/bin/du', 'DU=' + sb.path('tools-disk', 'du')),
             ('VALIDATE_GAP=20', 'VALIDATE_GAP=0'),
+            ('TARGET_GAP=60', 'TARGET_GAP=0.1'),
             ('CLOSE_WAIT=600', 'CLOSE_WAIT=3'),
             ('CLOSE_POLL=5', 'CLOSE_POLL=0.1'),
             ('RECOVER_WAIT=4500', 'RECOVER_WAIT=20'),
